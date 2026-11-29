@@ -5,6 +5,7 @@ import {ensureSessionServiceReady} from './utils/sessionServiceReady';
 import {workoutExecutionPayload} from './utils/workoutExecution';
 import {loadPagedAthletes,HistoryChangedError} from './utils/pagedHistory';
 import { fetchWithDeadline } from './utils/requestDeadline';
+import { formatHtmlConnectionError, isEmbeddedIframe, isHtmlProxyResponse } from './utils/proxyResponse';
 import { migrateLegacyImtp } from './utils/legacyImtp';
 import { generateCompletePeriodization, periodizationBatchPrompt } from './utils/periodizationGeneration';
 import {buildGymContext,gymPrinciples,progressionGuidance,reviewGymProposal} from './utils/periodizationIntelligence';
@@ -53,7 +54,7 @@ async function fetchWithRetry(url: string, options: RequestInit = {}, retries = 
   while (attempt <= retries) {
     try {
       if(options.signal?.aborted)throw new DOMException("Operação interrompida.","AbortError");
-      const response = await fetchWithDeadline(url, { cache: 'no-store', ...options });
+      const response = await fetchWithDeadline(url, { cache: 'no-store', credentials: 'include', ...options });
       if ((url === '/api/salvar' || (!options.method || options.method==='GET')) && [502, 503, 504].includes(response.status) && attempt < retries) {
         await response.text();
         await new Promise(resolve => setTimeout(resolve, delayMs));
@@ -236,9 +237,10 @@ export const useAthletes = (token?: string | null) => {
               }
             });
             const resText = await res.text();
-            if (resText.trim().startsWith('<') || resText.trim().startsWith('<!doctype')) {
-              setIframeCookieWarning(true);
-              throw new Error("O navegador bloqueou os cookies de segurança da visualização (iframe). Por favor, clique em 'Open in a new tab' (Abrir em nova aba) no canto superior direito do AI Studio para acessar o sistema normalmente.");
+            if (isHtmlProxyResponse(resText)) {
+              const inIframe = isEmbeddedIframe();
+              if (inIframe) setIframeCookieWarning(true);
+              throw new Error(formatHtmlConnectionError(res.status, inIframe));
             }
             if(res.status===409)throw new HistoryChangedError();
             if (!res.ok) {
@@ -512,9 +514,11 @@ export const useAthletes = (token?: string | null) => {
         return false;
       }
       const isIframeErr = err.message && (err.message.includes('bloqueou') || err.message.includes('Unexpected token') || err.message.includes('cookie'));
-      if (isIframeErr) {
+      if (isIframeErr && isEmbeddedIframe()) {
         setIframeCookieWarning(true);
         console.warn('Falha ao sincronizar com Banco de Dados (Cookies bloqueados no iframe):', err.message);
+      } else if (isIframeErr) {
+        console.warn('Resposta HTML inesperada ao sincronizar com Banco de Dados:', err.message);
       } else if (isNetworkError(err)) {
         console.warn('Falha ao sincronizar com Banco de Dados devido a erro de rede:', err.message || err);
       } else {

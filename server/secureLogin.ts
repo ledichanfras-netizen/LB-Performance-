@@ -27,6 +27,6 @@ export function secureLogin(pool:Pool,secret:string):RequestHandler {
    const token=jwt.sign({id:u.id,role:u.role,athleteId:u.athlete_id,organizationId:u.organization_id,accountMode:'scoped',sessionVersion:u.session_version,platformAdmin:u.platform_admin},secret,{expiresIn:'2h'});
    console.log(`[LOGIN] SUCESSO: [${u.username}] (Conta vinculada · ${u.role})`);
    res.json({token,aiEnabled:hasAIAccess({...u,active:true}),plan:u.platform_admin||licensed?'pro':'free',id:u.id,role:u.role,athleteId:u.athlete_id,organizationId:u.organization_id,platformAdmin:u.platform_admin,accountMode:'scoped'});
-  }catch{console.error('[LOGIN] Verificação de conta indisponível.');res.status(503).json({error:'Não foi possível verificar seu acesso. Tente novamente.'});}
+  }catch(err:any){console.error('[LOGIN] Verificação de conta indisponível:',err?.code||err?.message||'error');res.status(503).json({error:'Não foi possível verificar seu acesso. Tente novamente.'});}
  };
 }

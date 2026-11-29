@@ -1768,6 +1768,12 @@ apiRouter.all('*', (req, res) => {
 });
 
 app.use('/api', apiRouter);
+app.use('/api', (err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  const status = Number(err?.status || err?.statusCode || 500);
+  res.status(status >= 400 && status < 600 ? status : 500).json({
+    error: err?.type === 'entity.parse.failed' ? 'Requisição JSON inválida.' : 'Erro interno no servidor.'
+  });
+});
 
 async function runSetup(retries = 1) {
   if (!process.env.DATABASE_URL && !process.env.SQL_HOST) {
@@ -2180,6 +2186,17 @@ async function runSetup(retries = 1) {
     await client.query(externalSessionDetailsSQL).catch((e: any) => console.warn("Erro ao configurar external_sessions:", e?.message || e));
     await ensureSportsSchema(client);
 
+    // Ensure account rate-limit and organization scope tables exist without altering existing credentials
+    await client.query(`CREATE SCHEMA IF NOT EXISTS lb_accounts;`).catch(() => {});
+    await client.query(`CREATE TABLE IF NOT EXISTS lb_accounts.organizations (id uuid PRIMARY KEY, name text NOT NULL, created_at timestamptz NOT NULL DEFAULT now());`).catch(() => {});
+    await client.query(`CREATE TABLE IF NOT EXISTS lb_accounts.memberships (user_id text PRIMARY KEY REFERENCES public.users(id), organization_id uuid NOT NULL REFERENCES lb_accounts.organizations(id), platform_admin boolean NOT NULL DEFAULT false, active boolean NOT NULL DEFAULT true, session_version integer NOT NULL DEFAULT 1, ai_enabled boolean NOT NULL DEFAULT false);`).catch(() => {});
+    await client.query(`CREATE TABLE IF NOT EXISTS lb_accounts.athlete_scopes (athlete_id text PRIMARY KEY REFERENCES public.athletes(id), organization_id uuid NOT NULL REFERENCES lb_accounts.organizations(id));`).catch(() => {});
+    await client.query(`CREATE TABLE IF NOT EXISTS lb_accounts.athlete_archives (athlete_id text PRIMARY KEY REFERENCES public.athletes(id), organization_id uuid NOT NULL REFERENCES lb_accounts.organizations(id), archived_by text NOT NULL REFERENCES public.users(id), archived_at timestamptz NOT NULL DEFAULT now());`).catch(() => {});
+    await client.query(`CREATE TABLE IF NOT EXISTS lb_accounts.invites (id uuid PRIMARY KEY, token_hash text UNIQUE NOT NULL, organization_id uuid NOT NULL REFERENCES lb_accounts.organizations(id), username text NOT NULL, role text NOT NULL CHECK(role IN ('coach','athlete')), athlete_id text REFERENCES public.athletes(id), created_by text NOT NULL REFERENCES public.users(id), expires_at timestamptz NOT NULL, accepted_at timestamptz, revoked_at timestamptz, target_user_id text REFERENCES public.users(id));`).catch(() => {});
+    await client.query(`CREATE TABLE IF NOT EXISTS lb_accounts.rate_limits (key text PRIMARY KEY, bucket bigint NOT NULL, attempts integer NOT NULL CHECK(attempts>0));`).catch(() => {});
+    await client.query(`CREATE TABLE IF NOT EXISTS lb_accounts.supervisor_links (supervisor_id text NOT NULL REFERENCES public.users(id), organization_id uuid NOT NULL REFERENCES lb_accounts.organizations(id), granted_by text NOT NULL REFERENCES public.users(id), granted_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(supervisor_id,organization_id));`).catch(() => {});
+    await client.query(`CREATE TABLE IF NOT EXISTS lb_accounts.supervisor_audit (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, actor_id text NOT NULL REFERENCES public.users(id), supervisor_id text NOT NULL REFERENCES public.users(id), organization_id uuid NOT NULL REFERENCES lb_accounts.organizations(id), enabled boolean NOT NULL, changed_at timestamptz NOT NULL DEFAULT now());`).catch(() => {});
+
     // Administrative accounts are provisioned explicitly; never reset passwords on startup.
 
     // Create performance indexes
@@ -2238,7 +2255,8 @@ async function startServer() {
     const vite = await createViteServer({
       server: { 
         middlewareMode: true,
-        hmr: false
+        hmr: false,
+        allowedHosts: true
       },
       appType: 'spa',
     });
@@ -2246,6 +2264,9 @@ async function startServer() {
     
     app.use('*', async (req, res, next) => {
       const url = req.originalUrl;
+      if (url.startsWith('/api')) {
+        return res.status(404).json({ error: 'Rota da API não encontrada.' });
+      }
       try {
         let template = await fs.readFile(path.resolve(__dirname, 'index.html'), 'utf-8');
         template = await vite.transformIndexHtml(url, template);
@@ -2290,6 +2311,9 @@ async function startServer() {
     
     // Rota catch-all para o SPA com injeção de variáveis de ambiente
     app.get('*', async (req, res) => {
+      if (req.originalUrl.startsWith('/api')) {
+        return res.status(404).json({ error: 'Rota da API não encontrada.' });
+      }
       try {
         await fs.access(indexPath);
         let html = await fs.readFile(indexPath, 'utf-8');

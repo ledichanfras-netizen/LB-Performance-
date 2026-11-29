@@ -1,7 +1,8 @@
 import React, { useRef, forwardRef } from 'react';
 import ReportSheet from './ReportSheet';
 import { ReportHeader, ReportFooter } from './DynamicReportEngine';
-import { generateComprehensiveReassessmentReport } from '../utils/comprehensiveReassessment';
+import { generateComprehensiveReassessmentReport, type IsometricSideMetric } from '../utils/comprehensiveReassessment';
+import { formatExactMetric } from '../utils/chartMetricFormat';
 import { toReportJpeg } from '../utils/reportLayout';
 import { toast } from 'react-hot-toast';
 import type { Athlete } from '../types';
@@ -181,37 +182,163 @@ const ComprehensiveReassessmentReport = forwardRef<HTMLDivElement, Props>(functi
                 </div>
                 {report.items.length > 0 ? (
                   <div className="divide-y divide-slate-100">
-                    {report.items.map((item) => (
-                      <div key={item.key} className="py-2.5 first:pt-0 last:pb-0 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2.5">
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h4 className="text-[11px] font-black text-slate-900 uppercase">{item.title}</h4>
-                            <span className={`text-[7.5px] font-black px-1.5 py-0.5 rounded uppercase border ${
-                              item.status === 'positive' ? 'bg-emerald-50 text-emerald-800 border-emerald-200' :
-                              item.status === 'negative' ? 'bg-amber-50 text-amber-800 border-amber-200' :
-                              'bg-slate-100 text-slate-700 border-slate-200'
-                            }`}>
-                              {item.status === 'positive' ? 'Evolução Positiva' : item.status === 'negative' ? 'Atenção / Oscilação' : 'Baseline'}
+                    {report.items.map((item) => {
+                      if (item.isometricDetails) {
+                        const { quadriceps, hamstrings, iqRatio } = item.isometricDetails;
+                        const renderSideDelta = (metric: IsometricSideMetric) => {
+                          if (metric.diffKgf === null || metric.diffPercent === null) {
+                            return <span className="text-[7.5px] font-bold text-slate-400">Baseline</span>;
+                          }
+                          const isGain = metric.diffKgf >= 0;
+                          const signKgf = isGain ? '+' : '';
+                          const signPct = metric.diffPercent >= 0 ? '+' : '';
+                          return (
+                            <span className={`text-[7.5px] font-black tabular-nums ${isGain ? 'text-emerald-700' : 'text-amber-700'}`}>
+                              {signKgf}{formatExactMetric(metric.diffKgf, 1)} kgf ({signPct}{metric.diffPercent}%)
                             </span>
-                            <span className="text-[8px] font-bold text-slate-400 tabular-nums">
-                              Última: {item.latestDateFormatted}
+                          );
+                        };
+                        const asymBadgeClass = (pct: number) =>
+                          pct <= 10
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : pct <= 15
+                              ? 'bg-amber-50 text-amber-800 border-amber-200'
+                              : 'bg-rose-50 text-rose-800 border-rose-200';
+                        const iqBadgeClass = (st: string) =>
+                          st === 'Ideal'
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : st === 'Atenção'
+                              ? 'bg-amber-50 text-amber-800 border-amber-200'
+                              : 'bg-rose-50 text-rose-800 border-rose-200';
+
+                        return (
+                          <div key={item.key} className="py-2.5 first:pt-0 last:pb-0">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <h4 className="text-[11px] font-black text-slate-900 uppercase">{item.title}</h4>
+                                <span className={`text-[7.5px] font-black px-1.5 py-0.5 rounded uppercase border ${
+                                  item.status === 'positive' ? 'bg-emerald-50 text-emerald-800 border-emerald-200' :
+                                  item.status === 'negative' ? 'bg-amber-50 text-amber-800 border-amber-200' :
+                                  'bg-slate-100 text-slate-700 border-slate-200'
+                                }`}>
+                                  {item.status === 'positive' ? 'Evolução Positiva' : item.status === 'negative' ? 'Atenção / Oscilação' : 'Baseline'}
+                                </span>
+                              </div>
+                              <div className="text-[8px] font-bold text-slate-400 tabular-nums">
+                                Última: {item.latestDateFormatted}
+                                {item.previousDateFormatted ? ` · Anterior: ${item.previousDateFormatted}` : ''}
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-2">
+                              {/* Quadríceps D/E + Assimetria */}
+                              <div className="bg-slate-50/90 border border-slate-200/80 rounded-xl p-2">
+                                <div className="flex items-center justify-between gap-1 mb-1">
+                                  <span className="text-[8.5px] font-black uppercase text-slate-700 tracking-wider">Quadríceps</span>
+                                  <span className={`text-[7.5px] font-black px-1.5 py-0.5 rounded border tabular-nums ${asymBadgeClass(quadriceps.asymmetryPercent)}`}>
+                                    Assim: {quadriceps.asymmetryPercent}% ({quadriceps.asymmetryStatus})
+                                  </span>
+                                </div>
+                                <div className="space-y-0.5 text-[9px] tabular-nums">
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span className="font-bold text-slate-600">Direito (D): <strong className="text-slate-950">{formatExactMetric(quadriceps.right.current, 1)} kgf</strong></span>
+                                    {renderSideDelta(quadriceps.right)}
+                                  </div>
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span className="font-bold text-slate-600">Esquerdo (E): <strong className="text-slate-950">{formatExactMetric(quadriceps.left.current, 1)} kgf</strong></span>
+                                    {renderSideDelta(quadriceps.left)}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Isquiotibiais D/E + Assimetria */}
+                              <div className="bg-slate-50/90 border border-slate-200/80 rounded-xl p-2">
+                                <div className="flex items-center justify-between gap-1 mb-1">
+                                  <span className="text-[8.5px] font-black uppercase text-slate-700 tracking-wider">Isquiotibiais</span>
+                                  <span className={`text-[7.5px] font-black px-1.5 py-0.5 rounded border tabular-nums ${asymBadgeClass(hamstrings.asymmetryPercent)}`}>
+                                    Assim: {hamstrings.asymmetryPercent}% ({hamstrings.asymmetryStatus})
+                                  </span>
+                                </div>
+                                <div className="space-y-0.5 text-[9px] tabular-nums">
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span className="font-bold text-slate-600">Direito (D): <strong className="text-slate-950">{formatExactMetric(hamstrings.right.current, 1)} kgf</strong></span>
+                                    {renderSideDelta(hamstrings.right)}
+                                  </div>
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span className="font-bold text-slate-600">Esquerdo (E): <strong className="text-slate-950">{formatExactMetric(hamstrings.left.current, 1)} kgf</strong></span>
+                                    {renderSideDelta(hamstrings.left)}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Índice I/Q D & E */}
+                              <div className="bg-slate-50/90 border border-slate-200/80 rounded-xl p-2">
+                                <div className="flex items-center justify-between gap-1 mb-1">
+                                  <span className="text-[8.5px] font-black uppercase text-slate-700 tracking-wider">Índice I/Q (Isq/Quad)</span>
+                                  <span className="text-[7px] font-bold text-slate-400">Ideal 50–60%</span>
+                                </div>
+                                <div className="space-y-1 text-[9px] tabular-nums">
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span className="font-bold text-slate-600">
+                                      Direito (D): <strong className="text-slate-950">{iqRatio.rightPercent}%</strong>
+                                      {iqRatio.previousRightPercent !== null && (
+                                        <span className="text-[7.5px] text-slate-400 ml-1">(Ant: {iqRatio.previousRightPercent}%)</span>
+                                      )}
+                                    </span>
+                                    <span className={`text-[7.5px] font-black px-1.5 py-0.5 rounded border ${iqBadgeClass(iqRatio.rightStatus)}`}>
+                                      {iqRatio.rightStatus}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span className="font-bold text-slate-600">
+                                      Esquerdo (E): <strong className="text-slate-950">{iqRatio.leftPercent}%</strong>
+                                      {iqRatio.previousLeftPercent !== null && (
+                                        <span className="text-[7.5px] text-slate-400 ml-1">(Ant: {iqRatio.previousLeftPercent}%)</span>
+                                      )}
+                                    </span>
+                                    <span className={`text-[7.5px] font-black px-1.5 py-0.5 rounded border ${iqBadgeClass(iqRatio.leftStatus)}`}>
+                                      {iqRatio.leftStatus}
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div key={item.key} className="py-2.5 first:pt-0 last:pb-0 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2.5">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h4 className="text-[11px] font-black text-slate-900 uppercase">{item.title}</h4>
+                              <span className={`text-[7.5px] font-black px-1.5 py-0.5 rounded uppercase border ${
+                                item.status === 'positive' ? 'bg-emerald-50 text-emerald-800 border-emerald-200' :
+                                item.status === 'negative' ? 'bg-amber-50 text-amber-800 border-amber-200' :
+                                'bg-slate-100 text-slate-700 border-slate-200'
+                              }`}>
+                                {item.status === 'positive' ? 'Evolução Positiva' : item.status === 'negative' ? 'Atenção / Oscilação' : 'Baseline'}
+                              </span>
+                              <span className="text-[8px] font-bold text-slate-400 tabular-nums">
+                                Última: {item.latestDateFormatted}
+                              </span>
+                            </div>
+                            <p className="text-[9px] text-slate-600 mt-0.5 leading-snug">{item.insight}</p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <span className="text-xs font-black text-slate-950 block tabular-nums">{item.currentValueFormatted}</span>
+                            <span className="text-[8px] text-slate-500 font-bold block tabular-nums">
+                              Anterior: {item.previousValueFormatted ? `${item.previousValueFormatted} (${item.previousDateFormatted})` : 'Primeira'}
+                              {item.deltaPercent !== null && (
+                                <strong className={`ml-1 ${item.status === 'positive' ? 'text-emerald-700' : item.status === 'negative' ? 'text-amber-700' : 'text-slate-700'}`}>
+                                  ({item.deltaPercent >= 0 ? `+${item.deltaPercent}%` : `${item.deltaPercent}%`})
+                                </strong>
+                              )}
                             </span>
                           </div>
-                          <p className="text-[9px] text-slate-600 mt-0.5 leading-snug">{item.insight}</p>
                         </div>
-                        <div className="text-right shrink-0">
-                          <span className="text-xs font-black text-slate-950 block tabular-nums">{item.currentValueFormatted}</span>
-                          <span className="text-[8px] text-slate-500 font-bold block tabular-nums">
-                            Anterior: {item.previousValueFormatted ? `${item.previousValueFormatted} (${item.previousDateFormatted})` : 'Primeira'}
-                            {item.deltaPercent !== null && (
-                              <strong className={`ml-1 ${item.status === 'positive' ? 'text-emerald-700' : item.status === 'negative' ? 'text-amber-700' : 'text-slate-700'}`}>
-                                ({item.deltaPercent >= 0 ? `+${item.deltaPercent}%` : `${item.deltaPercent}%`})
-                              </strong>
-                            )}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 ) : (
                   <p className="text-[10px] text-slate-500 py-3">Nenhuma avaliação registrada para compor o panorama até o momento.</p>

@@ -2,6 +2,7 @@ import ReportHistory from './components/ReportHistory';
 import ReportGuidance from './components/ReportGuidance';
 import DataLoadState from './components/DataLoadState';
 import {fetchWithDeadline} from './utils/requestDeadline';
+import { formatHtmlConnectionError, isEmbeddedIframe, isHtmlProxyResponse, requestIframeStorageAccess } from './utils/proxyResponse';
 import ReportSheet from './components/ReportSheet';
 import { resetPageScroll } from './utils/navigationScroll';
 import { toReportJpeg } from './utils/reportLayout';
@@ -388,16 +389,20 @@ const Login: FC<{
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
+  const [iframeBlocked, setIframeBlocked] = useState(false);
   const [loading, setLoading] = useState(false);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+    setIframeBlocked(false);
     setLoading(true);
 
     try {
+      await requestIframeStorageAccess();
       const response = await fetchWithDeadline("/api/auth/login", {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ 
           username, 
@@ -406,8 +411,10 @@ const Login: FC<{
       });
 
       const resText = await response.text();
-      if (resText.trim().startsWith('<') || resText.trim().startsWith('<!doctype')) {
-        throw new Error("O navegador bloqueou os cookies de segurança da visualização (iframe). Por favor, clique em 'Open in a new tab' (Abrir em nova aba) no canto superior direito do AI Studio para acessar o sistema normalmente.");
+      if (isHtmlProxyResponse(resText)) {
+        const inIframe = isEmbeddedIframe();
+        if (inIframe) setIframeBlocked(true);
+        throw new Error(formatHtmlConnectionError(response.status, inIframe));
       }
 
       if (response.ok) {
@@ -439,9 +446,14 @@ const Login: FC<{
       } else {
         console.error("Erro de rede no login:", err);
       }
-      setError(
-        err.name==='RequestTimeout'?"O servidor demorou para confirmar o acesso. Tente novamente.":`Erro ao conectar com o servidor: ${err.message || "Verifique sua conexão."}`,
-      );
+      const msg = String(err?.message || "");
+      if (err?.name === 'RequestTimeout') {
+        setError("O servidor demorou para confirmar o acesso. Tente novamente.");
+      } else if (msg.startsWith("O navegador ") || msg.startsWith("O servidor ")) {
+        setError(msg);
+      } else {
+        setError(`Erro ao conectar com o servidor: ${msg || "Verifique sua conexão."}`);
+      }
     } finally {
       setLoading(false);
     }
@@ -474,14 +486,24 @@ const Login: FC<{
           </p>
         </div>
 
-        {iframeCookieWarning && (
-          <div className="mb-6 p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200">
-            <p className="text-[10px] font-black uppercase tracking-widest text-amber-400 mb-1">
-              ⚠️ Cookies Bloqueados no Iframe
+        {(iframeCookieWarning || iframeBlocked) && (
+          <div className="mb-6 p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 space-y-3">
+            <p className="text-[10px] font-black uppercase tracking-widest text-amber-400">
+              ⚠️ Acesso bloqueado dentro da pré-visualização (iframe)
             </p>
-            <p className="text-[9px] font-bold leading-normal">
-              O navegador bloqueou os cookies de segurança da visualização (iframe). Por favor, clique em <strong className="text-amber-300">"Open in a new tab" (Abrir em nova aba)</strong> no canto superior direito para poder acessar o sistema.
+            <p className="text-[10px] font-bold leading-normal">
+              O navegador bloqueou os cookies de segurança nesta janela integrada. Abra o aplicativo diretamente em uma nova aba (ou use o menu <strong className="text-amber-300">••• → Abrir em nova aba</strong>).
             </p>
+            {typeof window !== "undefined" && (
+              <a
+                href={window.location.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex w-full items-center justify-center rounded-xl bg-amber-400 px-4 py-2.5 text-[10px] font-black uppercase tracking-widest text-slate-950 hover:bg-amber-300 transition-colors"
+              >
+                Abrir em Nova Aba
+              </a>
+            )}
           </div>
         )}
 
@@ -2272,9 +2294,19 @@ const EliteHubApp: FC<{
                   <div className="flex items-center gap-3">
                     <span className="text-xl">⚠️</span>
                     <p className="text-xs font-bold leading-normal">
-                      O navegador bloqueou os cookies de segurança da visualização (iframe). Por favor, clique em <strong className="text-amber-400">"Open in a new tab" (Abrir em nova aba)</strong> no canto superior direito do AI Studio para acessar o sistema normalmente e com sincronização de banco de dados ativa.
+                      O navegador bloqueou os cookies de segurança da visualização (iframe). Abra em uma nova aba (<strong className="text-amber-400">••• → Abrir em nova aba</strong>) para manter a sincronização ativa.
                     </p>
                   </div>
+                  {typeof window !== "undefined" && (
+                    <a
+                      href={window.location.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="shrink-0 rounded-xl bg-amber-400 px-4 py-2 text-[10px] font-black uppercase tracking-widest text-slate-950 hover:bg-amber-300 transition-colors"
+                    >
+                      Abrir em Nova Aba
+                    </a>
+                  )}
                 </div>
               )}
               {/* Dashboard Contextual Header / Hero Area */}

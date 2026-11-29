@@ -4,6 +4,35 @@ import { resolveImtpEntryMetrics } from './imtpRelativeStrength';
 import { metricDateLabel, metricDay } from './metricTimeline';
 import { getAsymmetryStatus, getIQRatioStatus } from '../utils';
 
+export type IsometricSideMetric = {
+  current: number;
+  previous: number | null;
+  diffKgf: number | null;
+  diffPercent: number | null;
+};
+
+export type IsometricMuscleComparison = {
+  right: IsometricSideMetric;
+  left: IsometricSideMetric;
+  asymmetryPercent: number;
+  asymmetryStatus: string;
+  dominantSide: 'D' | 'E' | 'Simétrico';
+  previousAsymmetryPercent: number | null;
+};
+
+export type IsometricStrengthBreakdown = {
+  quadriceps: IsometricMuscleComparison;
+  hamstrings: IsometricMuscleComparison;
+  iqRatio: {
+    rightPercent: number;
+    rightStatus: string;
+    previousRightPercent: number | null;
+    leftPercent: number;
+    leftStatus: string;
+    previousLeftPercent: number | null;
+  };
+};
+
 export type AssessmentSummaryItem = {
   key: string;
   title: string;
@@ -17,6 +46,7 @@ export type AssessmentSummaryItem = {
   deltaPercent: number | null;
   status: 'positive' | 'negative' | 'neutral';
   insight: string;
+  isometricDetails?: IsometricStrengthBreakdown;
 };
 
 export type ComprehensiveReassessmentReport = {
@@ -46,6 +76,26 @@ function formatDateBr(d?: string | null): string {
   if (day !== null) return metricDateLabel(day, true);
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(d);
   return match ? `${match[3]}/${match[2]}/${match[1]}` : d;
+}
+
+function buildSideMetric(current: number, previous: number | null): IsometricSideMetric {
+  const validPrev = previous !== null && previous > 0 ? previous : null;
+  const hasComparison = validPrev !== null && current > 0;
+  const diffKgf = hasComparison ? Number((current - validPrev).toFixed(2)) : null;
+  const diffPercent = hasComparison ? Number((((current - validPrev) / validPrev) * 100).toFixed(1)) : null;
+  return {
+    current,
+    previous: validPrev,
+    diffKgf,
+    diffPercent,
+  };
+}
+
+function formatSignedDeltaKgf(diffKgf: number | null, diffPercent: number | null): string {
+  if (diffKgf === null || diffPercent === null) return '';
+  const signKgf = diffKgf >= 0 ? '+' : '';
+  const signPct = diffPercent >= 0 ? '+' : '';
+  return `${signKgf}${formatExactMetric(diffKgf, 1)} kgf / ${signPct}${diffPercent}%`;
 }
 
 export function generateComprehensiveReassessmentReport(athlete: Athlete): ComprehensiveReassessmentReport {
@@ -94,7 +144,7 @@ export function generateComprehensiveReassessmentReport(athlete: Athlete): Compr
     }
   }
 
-  // 2. Força Isométrica (Dinamometria de Quadríceps & Isquiotibiais com Assimetrias e Razão I/Q)
+  // 2. Força Isométrica (Dinamometria Bilateral de Quadríceps & Isquiotibiais, Assimetrias e Índice I/Q)
   const isoList = [...(assessments.isometricStrength || [])].sort((a, b) => parseDate(a.date) - parseDate(b.date));
   if (isoList.length > 0) {
     const latest = isoList[isoList.length - 1];
@@ -104,33 +154,77 @@ export function generateComprehensiveReassessmentReport(athlete: Athlete): Compr
     const qL = latest.quadricepsL || 0;
     const hR = latest.hamstringsR || 0;
     const hL = latest.hamstringsL || 0;
-    const totalCurrent = qR + qL + hR + hL;
+    const hasBilateralDynamometry = qR > 0 || qL > 0 || hR > 0 || hL > 0;
 
-    const prevQR = previous?.quadricepsR || 0;
-    const prevQL = previous?.quadricepsL || 0;
-    const prevHR = previous?.hamstringsR || 0;
-    const prevHL = previous?.hamstringsL || 0;
-    const totalPrev = prevQR + prevQL + prevHR + prevHL;
+    if (hasBilateralDynamometry) {
+      const prevQR = previous?.quadricepsR || 0;
+      const prevQL = previous?.quadricepsL || 0;
+      const prevHR = previous?.hamstringsR || 0;
+      const prevHL = previous?.hamstringsL || 0;
 
-    const curVal = latest.halfSquatKgf && latest.halfSquatKgf > 0 ? latest.halfSquatKgf : totalCurrent;
-    const prevVal = previous ? (previous.halfSquatKgf && previous.halfSquatKgf > 0 ? previous.halfSquatKgf : totalPrev) : null;
-    const delta = prevVal && prevVal > 0 ? ((curVal - prevVal) / prevVal) * 100 : null;
+      const asymQuad = getAsymmetryStatus(qR, qL);
+      const asymHam = getAsymmetryStatus(hR, hL);
+      const iqR = getIQRatioStatus(hR, qR);
+      const iqL = getIQRatioStatus(hL, qL);
 
-    // Asymmetries & IQ Ratios
-    const asymQuad = getAsymmetryStatus(qR, qL);
-    const asymHam = getAsymmetryStatus(hR, hL);
-    const iqR = getIQRatioStatus(hR, qR);
-    const iqL = getIQRatioStatus(hL, qL);
+      const prevAsymQuad = previous && prevQR > 0 && prevQL > 0 ? getAsymmetryStatus(prevQR, prevQL).value : null;
+      const prevAsymHam = previous && prevHR > 0 && prevHL > 0 ? getAsymmetryStatus(prevHR, prevHL).value : null;
+      const prevIqR = previous && prevQR > 0 ? getIQRatioStatus(prevHR, prevQR).ratio : null;
+      const prevIqL = previous && prevQL > 0 ? getIQRatioStatus(prevHL, prevQL).ratio : null;
 
-    const quadGainLoss = prevQR > 0 ? ((qR - prevQR) / prevQR) * 100 : null;
-    const hamGainLoss = prevHR > 0 ? ((hR - prevHR) / prevHR) * 100 : null;
+      const isometricDetails: IsometricStrengthBreakdown = {
+        quadriceps: {
+          right: buildSideMetric(qR, previous ? prevQR : null),
+          left: buildSideMetric(qL, previous ? prevQL : null),
+          asymmetryPercent: asymQuad.value,
+          asymmetryStatus: asymQuad.status,
+          dominantSide: qR > qL ? 'D' : qL > qR ? 'E' : 'Simétrico',
+          previousAsymmetryPercent: prevAsymQuad,
+        },
+        hamstrings: {
+          right: buildSideMetric(hR, previous ? prevHR : null),
+          left: buildSideMetric(hL, previous ? prevHL : null),
+          asymmetryPercent: asymHam.value,
+          asymmetryStatus: asymHam.status,
+          dominantSide: hR > hL ? 'D' : hL > hR ? 'E' : 'Simétrico',
+          previousAsymmetryPercent: prevAsymHam,
+        },
+        iqRatio: {
+          rightPercent: iqR.ratio,
+          rightStatus: iqR.status,
+          previousRightPercent: prevIqR,
+          leftPercent: iqL.ratio,
+          leftStatus: iqL.status,
+          previousLeftPercent: prevIqL,
+        },
+      };
 
-    const parts: string[] = [];
-    parts.push(`Quad D: ${formatExactMetric(qR, 1)} kgf (${qL > 0 ? `E: ${formatExactMetric(qL, 1)} kgf, Asym: ${asymQuad.value}%` : ''})`);
-    parts.push(`Isquios D: ${formatExactMetric(hR, 1)} kgf (${hL > 0 ? `E: ${formatExactMetric(hL, 1)} kgf, Asym: ${asymHam.value}%` : ''})`);
-    parts.push(`Razão I/Q (D: ${iqR.ratio}%, E: ${iqL.ratio}%)`);
+      const sideDeltas = [
+        isometricDetails.quadriceps.right.diffKgf,
+        isometricDetails.quadriceps.left.diffKgf,
+        isometricDetails.hamstrings.right.diffKgf,
+        isometricDetails.hamstrings.left.diffKgf,
+      ];
+      const hasNegativeDelta = sideDeltas.some((d) => d !== null && d < 0);
+      const hasPositiveDelta = sideDeltas.some((d) => d !== null && d > 0);
+      const hasClinicalAlert =
+        asymQuad.value > 10 ||
+        asymHam.value > 10 ||
+        iqR.status !== 'Ideal' ||
+        iqL.status !== 'Ideal';
 
-    if (curVal > 0) {
+      const status: AssessmentSummaryItem['status'] =
+        hasNegativeDelta || hasClinicalAlert
+          ? 'negative'
+          : hasPositiveDelta
+            ? 'positive'
+            : 'neutral';
+
+      const prevFormatted =
+        previous && (prevQR > 0 || prevQL > 0 || prevHR > 0 || prevHL > 0)
+          ? `Quad D ${formatExactMetric(prevQR, 1)} / E ${formatExactMetric(prevQL, 1)} · Isq D ${formatExactMetric(prevHR, 1)} / E ${formatExactMetric(prevHL, 1)} kgf`
+          : null;
+
       items.push({
         key: 'isometricStrength',
         title: 'Força Isométrica & Dinamometria (Quad/Isquios)',
@@ -139,15 +233,33 @@ export function generateComprehensiveReassessmentReport(athlete: Athlete): Compr
         latestDateFormatted: formatDateBr(latest.date),
         previousDate: previous?.date || null,
         previousDateFormatted: previous ? formatDateBr(previous.date) : null,
-        currentValueFormatted: `${formatExactMetric(curVal, 1)} kgf total`,
-        previousValueFormatted: prevVal !== null && prevVal > 0 ? `${formatExactMetric(prevVal, 1)} kgf total` : null,
+        currentValueFormatted: `Quad D ${formatExactMetric(qR, 1)} / E ${formatExactMetric(qL, 1)} kgf · Isq D ${formatExactMetric(hR, 1)} / E ${formatExactMetric(hL, 1)} kgf`,
+        previousValueFormatted: prevFormatted,
+        deltaPercent: null,
+        status,
+        insight: `Assimetrias — Quadríceps: ${asymQuad.value}% (${asymQuad.status}) · Isquiotibiais: ${asymHam.value}% (${asymHam.status}). Índice I/Q — D: ${iqR.ratio}% (${iqR.status}) · E: ${iqL.ratio}% (${iqL.status}).`,
+        isometricDetails,
+      });
+    } else if (latest.halfSquatKgf && latest.halfSquatKgf > 0) {
+      const prevVal = previous?.halfSquatKgf && previous.halfSquatKgf > 0 ? previous.halfSquatKgf : null;
+      const delta = prevVal ? ((latest.halfSquatKgf - prevVal) / prevVal) * 100 : null;
+      items.push({
+        key: 'isometricStrength',
+        title: 'Força Isométrica (Meio-Agachamento)',
+        category: 'neuromuscular',
+        latestDate: latest.date,
+        latestDateFormatted: formatDateBr(latest.date),
+        previousDate: previous?.date || null,
+        previousDateFormatted: previous ? formatDateBr(previous.date) : null,
+        currentValueFormatted: `${formatExactMetric(latest.halfSquatKgf, 1)} kgf`,
+        previousValueFormatted: prevVal !== null ? `${formatExactMetric(prevVal, 1)} kgf` : null,
         deltaPercent: delta !== null ? Number(delta.toFixed(1)) : null,
         status: delta === null ? 'neutral' : delta >= 0 ? 'positive' : 'negative',
-        insight: `Quadríceps D/E (${formatExactMetric(qR, 1)}/${formatExactMetric(qL, 1)} kgf — Asym ${asymQuad.value}%), Isquiotibiais D/E (${formatExactMetric(hR, 1)}/${formatExactMetric(hL, 1)} kgf — Asym ${asymHam.value}%). Razão I/Q Direita: ${iqR.ratio}% (${iqR.status}), Esquerda: ${iqL.ratio}% (${iqL.status}). ${
-          delta !== null
-            ? `Variação global de força: ${delta >= 0 ? '+' : ''}${delta.toFixed(1)}%.`
-            : 'Referência inicial dinamométrica estabelecida.'
-        }`,
+        insight: delta === null
+          ? 'Referência inicial de força isométrica registrada.'
+          : delta >= 0
+            ? `Ganho de força isométrica (+${delta.toFixed(1)}%).`
+            : `Redução de força isométrica (${delta.toFixed(1)}%).`,
       });
     }
   }
@@ -333,24 +445,96 @@ export function generateComprehensiveReassessmentReport(athlete: Athlete): Compr
     }
   }
 
-  const positiveItems = items.filter((i) => i.status === 'positive');
-  const negativeItems = items.filter((i) => i.status === 'negative');
+  const pros: string[] = [];
+  const cons: string[] = [];
 
-  const pros = positiveItems.length > 0
-    ? positiveItems.map((i) => `${i.title}: ${i.currentValueFormatted} (${i.deltaPercent !== null ? `${i.deltaPercent >= 0 ? '+' : ''}${i.deltaPercent}%` : 'Consolidado'}) — ${i.insight}`)
-    : ['Base de avaliações registrada nas capacidades monitoradas, permitindo comparação longitudinal nos próximos ciclos.'];
+  for (const item of items) {
+    if (item.isometricDetails) {
+      const { quadriceps, hamstrings, iqRatio } = item.isometricDetails;
+      const muscleEntries = [
+        { label: 'Quad D', metric: quadriceps.right },
+        { label: 'Quad E', metric: quadriceps.left },
+        { label: 'Isquios D', metric: hamstrings.right },
+        { label: 'Isquios E', metric: hamstrings.left },
+      ];
 
-  const cons = negativeItems.length > 0
-    ? negativeItems.map((i) => `${i.title}: ${i.currentValueFormatted} (${i.deltaPercent !== null ? `${i.deltaPercent}%` : 'Atenção'}) — ${i.insight}`)
-    : ['Nenhuma queda relevante de rendimento detectada nas reavaliações disponíveis. Perfil físico mantendo estabilidade.'];
+      const isoGains = muscleEntries
+        .filter((m) => m.metric.diffKgf !== null && m.metric.diffKgf > 0)
+        .map((m) => `${m.label}: ${formatExactMetric(m.metric.previous, 1)} → ${formatExactMetric(m.metric.current, 1)} kgf (${formatSignedDeltaKgf(m.metric.diffKgf, m.metric.diffPercent)})`);
 
+      const isoLosses = muscleEntries
+        .filter((m) => m.metric.diffKgf !== null && m.metric.diffKgf < 0)
+        .map((m) => `${m.label}: ${formatExactMetric(m.metric.previous, 1)} → ${formatExactMetric(m.metric.current, 1)} kgf (${formatSignedDeltaKgf(m.metric.diffKgf, m.metric.diffPercent)})`);
+
+      const isoBalanced: string[] = [];
+      if (quadriceps.asymmetryPercent <= 10) {
+        isoBalanced.push(`Assimetria Quad ${quadriceps.asymmetryPercent}% (${quadriceps.asymmetryStatus})`);
+      }
+      if (hamstrings.asymmetryPercent <= 10) {
+        isoBalanced.push(`Assimetria Isquios ${hamstrings.asymmetryPercent}% (${hamstrings.asymmetryStatus})`);
+      }
+      if (iqRatio.rightStatus === 'Ideal') {
+        isoBalanced.push(`Índice I/Q D ${iqRatio.rightPercent}% (${iqRatio.rightStatus})`);
+      }
+      if (iqRatio.leftStatus === 'Ideal') {
+        isoBalanced.push(`Índice I/Q E ${iqRatio.leftPercent}% (${iqRatio.leftStatus})`);
+      }
+
+      const isoAlerts: string[] = [];
+      if (quadriceps.asymmetryPercent > 10) {
+        const weaker = quadriceps.dominantSide === 'D' ? 'E' : 'D';
+        isoAlerts.push(`Assimetria Quad ${quadriceps.asymmetryPercent}% (${quadriceps.asymmetryStatus}, déficit à ${weaker})`);
+      }
+      if (hamstrings.asymmetryPercent > 10) {
+        const weaker = hamstrings.dominantSide === 'D' ? 'E' : 'D';
+        isoAlerts.push(`Assimetria Isquios ${hamstrings.asymmetryPercent}% (${hamstrings.asymmetryStatus}, déficit à ${weaker})`);
+      }
+      if (iqRatio.rightStatus !== 'Ideal') {
+        isoAlerts.push(`Índice I/Q D: ${iqRatio.rightPercent}% (${iqRatio.rightStatus})`);
+      }
+      if (iqRatio.leftStatus !== 'Ideal') {
+        isoAlerts.push(`Índice I/Q E: ${iqRatio.leftPercent}% (${iqRatio.leftStatus})`);
+      }
+
+      if (isoGains.length > 0) {
+        pros.push(`Força Isométrica (Ganho): ${isoGains.join(' · ')}.`);
+      }
+      if (isoBalanced.length > 0) {
+        pros.push(`Força Isométrica (Equilíbrio D/E & I/Q): ${isoBalanced.join(' · ')}.`);
+      }
+      if (isoLosses.length > 0) {
+        cons.push(`Força Isométrica (Perda): ${isoLosses.join(' · ')}.`);
+      }
+      if (isoAlerts.length > 0) {
+        cons.push(`Força Isométrica (Assimetrias & Índice I/Q): ${isoAlerts.join(' · ')}.`);
+      }
+      continue;
+    }
+
+    if (item.status === 'positive') {
+      pros.push(`${item.title}: ${item.currentValueFormatted} (${item.deltaPercent !== null ? `${item.deltaPercent >= 0 ? '+' : ''}${item.deltaPercent}%` : 'Consolidado'}) — ${item.insight}`);
+    } else if (item.status === 'negative') {
+      cons.push(`${item.title}: ${item.currentValueFormatted} (${item.deltaPercent !== null ? `${item.deltaPercent}%` : 'Atenção'}) — ${item.insight}`);
+    }
+  }
+
+  if (pros.length === 0) {
+    pros.push('Base de avaliações registrada nas capacidades monitoradas, permitindo comparação longitudinal nos próximos ciclos.');
+  }
+  if (cons.length === 0) {
+    cons.push('Nenhuma queda relevante de rendimento detectada nas reavaliações disponíveis. Perfil físico mantendo estabilidade.');
+  }
+
+  const isoItem = items.find((i) => i.key === 'isometricStrength');
   const recommendations = [
     itemExists(items, 'imtp') && itemExists(items, 'cmj')
       ? 'Cruzamento neuromuscular: Manter o alinhamento entre a força máxima (IMTP) e a potência rápida (CMJ) para garantir transferência para os gestos esportivos.'
       : 'Complementar o próximo ciclo com testes de força máxima e salto vertical para fechar o perfil neuromuscular.',
-    itemExists(items, 'dropJump')
-      ? 'Reatividade elástica: O índice RSI orienta o volume de saltos pliométricos e a intensidade dos estímulos de velocidade.'
-      : 'Incluir avaliações de Drop Jump para monitorar a rigidez tendínea e o controle elástico no impacto.',
+    isoItem?.isometricDetails
+      ? `Equilíbrio unilateral & razão I/Q: Direcionar trabalho acessório conforme as assimetrias (Quad ${isoItem.isometricDetails.quadriceps.asymmetryPercent}% / Isquios ${isoItem.isometricDetails.hamstrings.asymmetryPercent}%) e manter a razão I/Q na faixa ideal (50–60%).`
+      : itemExists(items, 'dropJump')
+        ? 'Reatividade elástica: O índice RSI orienta o volume de saltos pliométricos e a intensidade dos estímulos de velocidade.'
+        : 'Incluir avaliações de Drop Jump para monitorar a rigidez tendínea e o controle elástico no impacto.',
     'Ajustar os blocos do próximo mesociclo considerando o equilíbrio entre os pontos fortes e os pontos de atenção listados acima.',
   ];
 
