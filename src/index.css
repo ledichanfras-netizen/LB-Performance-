@@ -2068,6 +2068,22 @@ body.light-theme .lb-metric-tile { --metric-bg: #eff6ff; --metric-border: #c4d7e
 body.light-theme .lb-metric-tile[data-metric="cmj"] { --metric-bg: #fff8e8; --metric-border: #e8d5ae; --metric-accent: #7b5418; }
 body.light-theme .lb-metric-tile[data-metric="rsi"] { --metric-bg: #f7f1ff; --metric-border: #dcc8ee; --metric-accent: #6b3e91; }
 .lb-dashboard-panel .lb-metric-tile h4 { color: var(--metric-accent) !important; }
+.lb-metric-imtp-col { border-top: 1px solid rgba(148, 163, 184, 0.22); padding-top: 0.75rem; }
+@media (min-width: 640px) {
+  .lb-metric-imtp-col { border-top: 0; border-left: 1px solid rgba(148, 163, 184, 0.24); padding-top: 0; padding-left: 1rem; }
+}
+.lb-metric-seg { background: rgba(15, 23, 42, 0.55); border-color: var(--metric-border); }
+.lb-metric-seg button { color: var(--dash-muted); cursor: pointer; }
+.lb-metric-seg button.is-active { background: var(--metric-accent); color: #0f172a; }
+body.light-theme .lb-metric-seg { background: #ffffff; border-color: var(--metric-border); }
+body.light-theme .lb-metric-seg button { color: var(--dash-muted); }
+body.light-theme .lb-metric-seg button.is-active { background: var(--metric-accent); color: #ffffff; }
+.lb-metric-tooltip { background: #0b1220; border-color: #334155; color: #f8fafc; }
+.lb-metric-tooltip-date { color: #cbd5e1; }
+.lb-metric-tooltip-meta { color: #94a3b8; }
+body.light-theme .lb-metric-tooltip { background: #ffffff; border-color: #cbd5e1; color: #0f172a; }
+body.light-theme .lb-metric-tooltip-date { color: #334155; }
+body.light-theme .lb-metric-tooltip-meta { color: #475569; }
 .lb-portal-theme-toggle { background: #162c24; border: 1px solid #3c6b54; color: #c4f3d9; }
 .lb-portal-theme-toggle:hover { background: #214334; }
 body.light-theme .lb-portal-theme-toggle { background: #e5f4ec; border-color: #9fcbb4; color: #145f3c; }

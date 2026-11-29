@@ -18,6 +18,7 @@ import { isAssessmentOnly, followUpType } from './utils/followUp';
 import ReassessmentNotice from './components/ReassessmentNotice';
 import ImtpReportPages from "./components/ImtpReportPages";
 import { imtpValue } from "./utils/imtpAnalysis";
+import { resolveImtpEntryMetrics } from "./utils/imtpRelativeStrength";
 import { normalizeBirthDate } from "./utils/birthDate";
 import OptionsMenuModal from "./components/OptionsMenuModal";
 import { WorkoutCyclesSummary } from "./components/WorkoutCyclesSummary";
@@ -5650,21 +5651,24 @@ const DashboardView: FC<{
             const lbxCmj = latestCmj?.height || 0;
             const lbxVo2 = latestVo2?.vo2max;
 
-            let lbxPeakForceN = 0;
+            const imtpMetrics = latestImtp
+              ? resolveImtpEntryMetrics(latestImtp, athlete.assessments, athlete.weight)
+              : null;
+
+            let lbxForceKgf = 0;
+            let lbxRelForce = 0;
             let hasForceData = false;
-            if (latestImtp?.peakForce) {
-              const rawForce = latestImtp.peakForce;
-              lbxPeakForceN = rawForce > 1000 ? rawForce : rawForce * 9.80665;
-              hasForceData = true;
+            if (imtpMetrics && (imtpMetrics.peakForceKgf !== null || imtpMetrics.relativeForce !== null)) {
+              lbxForceKgf = imtpMetrics.peakForceKgf ?? 0;
+              lbxRelForce = imtpMetrics.relativeForce ?? (lbxWeight > 0 && lbxForceKgf > 0 ? lbxForceKgf / lbxWeight : 0);
+              hasForceData = lbxForceKgf > 0 || lbxRelForce > 0;
             } else if (latestIsometric?.halfSquatKgf) {
               const rawForce = latestIsometric.halfSquatKgf;
-              lbxPeakForceN = rawForce > 1000 ? rawForce : rawForce * 9.80665;
+              const peakN = rawForce > 1000 ? rawForce : rawForce * 9.80665;
+              lbxForceKgf = peakN / 9.80665;
+              lbxRelForce = lbxWeight > 0 ? lbxForceKgf / lbxWeight : 0;
               hasForceData = true;
             }
-
-            const lbxForceKgf = lbxPeakForceN / 9.80665;
-            const lbxRelForce = hasForceData && lbxWeight > 0 ? (lbxForceKgf / lbxWeight) : 0;
-            const lbxRelForceN = hasForceData && lbxWeight > 0 ? (lbxPeakForceN / lbxWeight) : 0;
 
             const lbxCmjScore = lbxCmj > 0 ? Math.min(100, Math.max(20, (lbxCmj / 65) * 100)) : 0;
             const lbxForceScore = lbxRelForce > 0 ? Math.min(100, Math.max(20, (lbxRelForce / 3.2) * 100)) : 0;
@@ -5681,18 +5685,32 @@ const DashboardView: FC<{
               lbxScore = 0;
             }
 
+            const imtpHasData = !!imtpMetrics && (imtpMetrics.peakForceKgf !== null || imtpMetrics.relativeForce !== null);
+            const forceDateLabel = imtpHasData
+              ? formatDate(latestImtp!.date)
+              : hasForceData && latestIsometric
+                ? formatDate(latestIsometric.date)
+                : null;
+            const forceParts: string[] = [];
+            if (lbxForceKgf > 0) {
+              forceParts.push(`${lbxForceKgf.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kgf`);
+            }
+            if (lbxRelForce > 0) {
+              forceParts.push(`${lbxRelForce.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} kgf/kg`);
+            }
+
             return (
               <section data-tone="performance" className="lb-dashboard-card border rounded-[2rem] p-5 sm:p-6 min-w-0 shadow-xl">
                 <div className="flex flex-wrap justify-between items-center gap-3">
                   <div><h3 className="text-sm font-black uppercase text-brand-primary">{role === 'athlete' ? 'Minha performance LB-X' : 'Performance LB-X'}</h3><p className="text-xs text-slate-400 mt-1">Índice atual de performance</p></div>
-                  <p className="text-4xl font-black text-white">{lbxScore > 0 ? lbxScore : '—'}<span className="text-sm text-slate-400 ml-1">/100</span></p>
+                  <p className="text-4xl font-black text-white tabular-nums">{lbxScore > 0 ? lbxScore : '—'}<span className="text-sm text-slate-400 ml-1">/100</span></p>
                 </div>
                 <details className="mt-4 pt-3 border-t border-slate-800"><summary className="text-xs font-black text-brand-primary cursor-pointer py-2">{role === 'athlete' ? 'Entender meu resultado' : 'Ver composição e datas'}</summary>
                   <p className="text-xs text-slate-400 mt-3">Índice composto por salto CMJ, força relativa e VO₂máx quando avaliado. Os resultados de cada capacidade estão no bloco de avaliações abaixo.</p>
-                  <ul className="text-xs text-slate-400 mt-3 space-y-2">
-                    <li>CMJ: {latestCmj ? formatDate(latestCmj.date) : 'Sem avaliação'}</li>
-                    <li>Força: {hasForceData ? formatDate((latestImtp?.peakForce ? latestImtp.date : latestIsometric!.date)) : 'Sem avaliação'}</li>
-                    <li>VO₂máx: {latestVo2 ? formatDate(latestVo2.date) : 'Não avaliado'}</li>
+                  <ul className="text-xs text-slate-400 mt-3 space-y-2 tabular-nums">
+                    <li>CMJ: {latestCmj ? `${latestCmj.height.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} cm (${formatDate(latestCmj.date)})` : 'Sem avaliação'}</li>
+                    <li>Força ({imtpHasData ? 'IMTP' : 'Isométrica'}): {forceDateLabel ? `${forceParts.join(' · ')} (${forceDateLabel})` : 'Sem avaliação'}</li>
+                    <li>VO₂máx: {latestVo2 ? `${latestVo2.vo2max.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} ml/kg/min (${formatDate(latestVo2.date)})` : 'Não avaliado'}</li>
                   </ul>
                 </details>
               </section>
