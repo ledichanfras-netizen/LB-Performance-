@@ -2,6 +2,7 @@ import type { Athlete } from '../types';
 import { formatExactMetric } from './chartMetricFormat';
 import { resolveImtpEntryMetrics } from './imtpRelativeStrength';
 import { metricDateLabel, metricDay } from './metricTimeline';
+import { getAsymmetryStatus, getIQRatioStatus } from '../utils';
 
 export type AssessmentSummaryItem = {
   key: string;
@@ -93,34 +94,60 @@ export function generateComprehensiveReassessmentReport(athlete: Athlete): Compr
     }
   }
 
-  // 2. Força Isométrica (Dinamometria) quando não há IMTP ou quando registrada separadamente
+  // 2. Força Isométrica (Dinamometria de Quadríceps & Isquiotibiais com Assimetrias e Razão I/Q)
   const isoList = [...(assessments.isometricStrength || [])].sort((a, b) => parseDate(a.date) - parseDate(b.date));
   if (isoList.length > 0) {
     const latest = isoList[isoList.length - 1];
     const previous = isoList.length > 1 ? isoList[isoList.length - 2] : null;
-    const sumIso = (r: typeof latest) =>
-      (r.quadricepsR || 0) + (r.quadricepsL || 0) + (r.hamstringsR || 0) + (r.hamstringsL || 0);
-    const curVal = latest.halfSquatKgf && latest.halfSquatKgf > 0 ? latest.halfSquatKgf : sumIso(latest);
-    const prevVal = previous ? (previous.halfSquatKgf && previous.halfSquatKgf > 0 ? previous.halfSquatKgf : sumIso(previous)) : null;
+
+    const qR = latest.quadricepsR || 0;
+    const qL = latest.quadricepsL || 0;
+    const hR = latest.hamstringsR || 0;
+    const hL = latest.hamstringsL || 0;
+    const totalCurrent = qR + qL + hR + hL;
+
+    const prevQR = previous?.quadricepsR || 0;
+    const prevQL = previous?.quadricepsL || 0;
+    const prevHR = previous?.hamstringsR || 0;
+    const prevHL = previous?.hamstringsL || 0;
+    const totalPrev = prevQR + prevQL + prevHR + prevHL;
+
+    const curVal = latest.halfSquatKgf && latest.halfSquatKgf > 0 ? latest.halfSquatKgf : totalCurrent;
+    const prevVal = previous ? (previous.halfSquatKgf && previous.halfSquatKgf > 0 ? previous.halfSquatKgf : totalPrev) : null;
     const delta = prevVal && prevVal > 0 ? ((curVal - prevVal) / prevVal) * 100 : null;
+
+    // Asymmetries & IQ Ratios
+    const asymQuad = getAsymmetryStatus(qR, qL);
+    const asymHam = getAsymmetryStatus(hR, hL);
+    const iqR = getIQRatioStatus(hR, qR);
+    const iqL = getIQRatioStatus(hL, qL);
+
+    const quadGainLoss = prevQR > 0 ? ((qR - prevQR) / prevQR) * 100 : null;
+    const hamGainLoss = prevHR > 0 ? ((hR - prevHR) / prevHR) * 100 : null;
+
+    const parts: string[] = [];
+    parts.push(`Quad D: ${formatExactMetric(qR, 1)} kgf (${qL > 0 ? `E: ${formatExactMetric(qL, 1)} kgf, Asym: ${asymQuad.value}%` : ''})`);
+    parts.push(`Isquios D: ${formatExactMetric(hR, 1)} kgf (${hL > 0 ? `E: ${formatExactMetric(hL, 1)} kgf, Asym: ${asymHam.value}%` : ''})`);
+    parts.push(`Razão I/Q (D: ${iqR.ratio}%, E: ${iqL.ratio}%)`);
+
     if (curVal > 0) {
       items.push({
         key: 'isometricStrength',
-        title: 'Força Isométrica (Dinamometria)',
+        title: 'Força Isométrica & Dinamometria (Quad/Isquios)',
         category: 'neuromuscular',
         latestDate: latest.date,
         latestDateFormatted: formatDateBr(latest.date),
         previousDate: previous?.date || null,
         previousDateFormatted: previous ? formatDateBr(previous.date) : null,
-        currentValueFormatted: `${formatExactMetric(curVal, 1)} kgf`,
-        previousValueFormatted: prevVal !== null && prevVal > 0 ? `${formatExactMetric(prevVal, 1)} kgf` : null,
+        currentValueFormatted: `${formatExactMetric(curVal, 1)} kgf total`,
+        previousValueFormatted: prevVal !== null && prevVal > 0 ? `${formatExactMetric(prevVal, 1)} kgf total` : null,
         deltaPercent: delta !== null ? Number(delta.toFixed(1)) : null,
         status: delta === null ? 'neutral' : delta >= 0 ? 'positive' : 'negative',
-        insight: delta === null
-          ? 'Referência inicial de força isométrica e simetria bilateral registrada.'
-          : delta >= 0
-            ? `Ganho na força isométrica global (+${delta.toFixed(1)}%).`
-            : `Redução na força isométrica (${delta.toFixed(1)}%), recomendando revisar simetrias e carga recente.`,
+        insight: `Quadríceps D/E (${formatExactMetric(qR, 1)}/${formatExactMetric(qL, 1)} kgf — Asym ${asymQuad.value}%), Isquiotibiais D/E (${formatExactMetric(hR, 1)}/${formatExactMetric(hL, 1)} kgf — Asym ${asymHam.value}%). Razão I/Q Direita: ${iqR.ratio}% (${iqR.status}), Esquerda: ${iqL.ratio}% (${iqL.status}). ${
+          delta !== null
+            ? `Variação global de força: ${delta >= 0 ? '+' : ''}${delta.toFixed(1)}%.`
+            : 'Referência inicial dinamométrica estabelecida.'
+        }`,
       });
     }
   }
