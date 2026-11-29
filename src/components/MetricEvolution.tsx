@@ -12,7 +12,7 @@ import { metricDateLabel, metricDay, metricTimeline } from '../utils/metricTimel
 type ImtpMetricMode = 'peakForce' | 'relative';
 
 const fmtNum = (n: number, digits: number) =>
-  n.toLocaleString('pt-BR', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  n.toLocaleString('pt-BR', { minimumFractionDigits: digits, maximumFractionDigits: Math.max(digits, 4) });
 
 export default function MetricEvolution({
   assessments,
