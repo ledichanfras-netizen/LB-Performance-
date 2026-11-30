@@ -1,4 +1,5 @@
 import { getEffectiveSessionToken } from '../utils/supervisionSession';
+import { buildFullAthleteChatContext } from '../utils/aiAthleteContext';
 import React, { useState, useEffect, useRef } from "react";
 import { Athlete } from "../types";
 import {
@@ -44,6 +45,7 @@ interface AiPerformanceChatModalProps {
   athletes: Athlete[];
   selectedAthleteId?: string | null;
   onSelectAthlete?: (id: string) => void;
+  ensureAthleteLoaded?: (id: string) => Promise<Athlete>;
 }
 
 export const AiPerformanceChatModal: React.FC<AiPerformanceChatModalProps> = ({
@@ -52,6 +54,7 @@ export const AiPerformanceChatModal: React.FC<AiPerformanceChatModalProps> = ({
   athletes,
   selectedAthleteId,
   onSelectAthlete,
+  ensureAthleteLoaded,
 }) => {
   const [currentAthleteId, setCurrentAthleteId] = useState<string>(selectedAthleteId || "all");
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
@@ -122,48 +125,10 @@ Como posso ajudar na tomada de decisão do seu atleta hoje?`,
 
   const currentAthlete = athletes.find((a) => a.id === currentAthleteId);
 
-  // Build context summary for current athlete
-  const buildAthleteContext = (ath?: Athlete): string => {
-    if (!ath) {
-      return "Nenhum atleta específico selecionado. O treinador está fazendo perguntas genéricas de metodologia, fisiologia ou ciências do esporte.";
-    }
-
-    const age = ath.dob ? new Date().getFullYear() - new Date(ath.dob).getFullYear() : "N/A";
-    const recentWellness = ath.wellness && ath.wellness.length > 0 ? ath.wellness[0] : null;
-    const recentImtp = ath.assessments?.imtp && ath.assessments.imtp.length > 0 ? ath.assessments.imtp[0] : null;
-    const recentCmj = ath.assessments?.cmj && ath.assessments.cmj.length > 0 ? ath.assessments.cmj[0] : null;
-    const recentDj = ath.assessments?.dropJump && ath.assessments.dropJump.length > 0 ? ath.assessments.dropJump[0] : null;
-    const recentBio = ath.assessments?.bioimpedance && ath.assessments.bioimpedance.length > 0 ? ath.assessments.bioimpedance[0] : null;
-
-    const injuriesSummary = ath.injuries && ath.injuries.length > 0
-      ? ath.injuries.map(i => `- ${i.location || 'Localidade não especificada'} (${i.description || 'Lesão'}): Severidade ${i.severity || 'Leve'}, Status: ${i.status}, Início: ${i.startDate || i.date}${i.notes ? `, Observação: ${i.notes}` : ''}`).join('\n')
-      : "Nenhuma lesão ativa cadastrada.";
-
-    return `
-ATLETA ATUAL SELECIONADO:
-- Nome: ${ath.name}
-- Modalidade: ${ath.modality || 'Esporte Geral'}
-- Posição: ${ath.position || 'N/A'}
-- Nível Competitivo: ${ath.competitiveLevel || 'Profissional/Competitivo'}
-- Idade: ${age} anos | Gênero: ${ath.gender === 'F' ? 'Feminino' : 'Masculino'}
-- Histórico de Lesões (Geral): ${ath.injuryHistory || 'Sem histórico prévio'}
-
-LESÕES E EXAMES CADASTRADOS:
-${injuriesSummary}
-
-ÚLTIMO CHECK-IN DE WELLNESS:
-${recentWellness ? `- Data: ${recentWellness.date} | Sono: ${recentWellness.sleep}h | Fadiga: ${recentWellness.fatigue}/5 | Estresse: ${recentWellness.stress}/5 | Dor Muscular: ${recentWellness.soreness}/5 | Prontidão: ${recentWellness.readinessScore || 'N/A'}%` : 'Nenhum check-in recente.'}
-
-AVALIAÇÕES FÍSICAS RECENTES:
-${recentImtp ? `- IMTP: Pico ${recentImtp.peakForce} kgf, Relativa ${recentImtp.relativePeakForce} kgf/kg, RFD Pico ${recentImtp.rfdPeak || 'N/A'}` : ''}
-${recentCmj ? `- CMJ: Altura ${recentCmj.height} cm, Potência ${recentCmj.power} W, RSI ${recentCmj.rsi}` : ''}
-${recentDj ? `- Drop Jump: Altura ${recentDj.jumpHeight} cm, Tempo Contato ${recentDj.contactTime} ms, RSI ${recentDj.rsi}` : ''}
-${recentBio ? `- Bioimpedância: Peso ${recentBio.weight} kg, % Gordura ${recentBio.fatPercentage}%, Massa Magra ${recentBio.muscleMass} kg` : ''}
-
-ÚLTIMOS TREINOS:
-${ath.workouts && ath.workouts.length > 0 ? ath.workouts.slice(0, 3).map(w => `- ${w.date}: ${w.name} (Carga: ${w.totalLoad || 'N/A'}, PSE: ${w.rpe || 'N/A'})`).join('\n') : 'Sem treinos recentes.'}
-`;
-  };
+  useEffect(() => {
+    if (!isOpen || !currentAthlete || currentAthlete.historyComplete !== false || !ensureAthleteLoaded) return;
+    ensureAthleteLoaded(currentAthlete.id).catch(() => {});
+  }, [isOpen, currentAthlete?.id, currentAthlete?.historyComplete, ensureAthleteLoaded]);
 
   const handleSendMessage = async (textToSend?: string) => {
     const text = textToSend || inputMessage;
@@ -187,7 +152,16 @@ ${ath.workouts && ath.workouts.length > 0 ? ath.workouts.slice(0, 3).map(w => `-
     try {
       const token = getEffectiveSessionToken();
 
-      const athleteContext = buildAthleteContext(currentAthlete);
+      let resolvedAthlete = currentAthlete;
+      if (resolvedAthlete && resolvedAthlete.historyComplete === false && ensureAthleteLoaded) {
+        try {
+          resolvedAthlete = await ensureAthleteLoaded(resolvedAthlete.id);
+        } catch (loadErr) {
+          console.warn("[AiChatModal] Aviso ao sincronizar histórico completo do atleta:", loadErr);
+        }
+      }
+
+      const athleteContext = buildFullAthleteChatContext(resolvedAthlete);
 
       const response = await fetch("/api/ai-chat", {
         method: "POST",
@@ -202,7 +176,7 @@ ${ath.workouts && ath.workouts.length > 0 ? ath.workouts.slice(0, 3).map(w => `-
             images: m.images,
           })),
           athleteContext,
-          athleteId: currentAthlete?.id,
+          athleteId: resolvedAthlete?.id,
         }),
       });
 
@@ -291,20 +265,24 @@ ${ath.workouts && ath.workouts.length > 0 ? ath.workouts.slice(0, 3).map(w => `-
 
   const quickPrompts = [
     {
-      label: "🩹 Reabilitação & RTP",
-      prompt: "Com base nas lesões e exames do atleta selecionado, qual o protocolo de reabilitação neuromuscular e critérios de retorno ao esporte (RTP) recomendados?",
+      label: "🔎 Diagnóstico 360º",
+      prompt: "Faça uma análise 360º completa do atleta selecionado cruzando avaliações, treinos (pendentes, concluídos e não realizados), carga/ACWR, prontidão e lesões, apontando os principais gargalos e soluções práticas.",
+    },
+    {
+      label: "📋 Treinos & Aderência",
+      prompt: "Analise os treinos pendentes, concluídos e não realizados (com seus motivos) e ajuste o plano desta semana considerando a carga atual e prontidão.",
+    },
+    {
+      label: "⚖️ Assimetrias & I/Q",
+      prompt: "Avalie a força isométrica bilateral (Quadríceps e Isquiotibiais D/E), assimetrias e índice I/Q junto com IMTP, CMJ e Drop Jump, sugerindo ajustes na prescrição.",
     },
     {
       label: "⚡ Carga & ACWR",
-      prompt: "Como devo gerenciar a carga de treino desta semana considerando os níveis de fadiga e o histórico recente do atleta?",
+      prompt: "Como devo gerenciar a carga de treino desta semana considerando ACWR, monotonia, sessões externas, prontidão e o calendário competitivo?",
     },
     {
-      label: "🏋️ Polimento (Tapering)",
-      prompt: "Monte uma estratégia de polimento (tapering) de 7 a 10 dias para otimizar a prontidão neuromuscular antes do próximo torneio.",
-    },
-    {
-      label: "🔬 Análise IMTP / CMJ",
-      prompt: "Analise a relação entre os testes de força e salto do atleta e aponte o principal elo fraco biomecânico.",
+      label: "🩹 Reabilitação & RTP",
+      prompt: "Com base nas lesões, mapa de dor e exames do atleta selecionado, qual o protocolo de reabilitação neuromuscular e critérios de retorno ao esporte (RTP) recomendados?",
     },
   ];
 
@@ -483,7 +461,7 @@ ${ath.workouts && ath.workouts.length > 0 ? ath.workouts.slice(0, 3).map(w => `-
               {currentAthlete ? (
                 <span className="inline-flex items-center gap-1 bg-amber-500/10 text-amber-300 border border-amber-500/20 px-2 py-0.5 rounded text-[11px]">
                   <Check className="w-3 h-3 text-amber-400" />
-                  {currentAthlete.name} ({currentAthlete.modality}) • {currentAthlete.injuries?.length || 0} Lesões/Exames • Prontidão/Wellness
+                  {currentAthlete.name} ({currentAthlete.modality}) • Avaliações • Treinos (Pendentes/Concluídos/Faltas) • Carga/ACWR • Prontidão • Matriz LB • Lesões
                 </span>
               ) : (
                 <span className="text-slate-500 italic">Perguntas gerais sem atleta atrelado</span>

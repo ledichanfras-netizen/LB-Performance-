@@ -3554,84 +3554,87 @@ export const WorkoutEditorPremium: FC<WorkoutEditorPremiumProps> = ({
                       }
                     }}
                   >
-                    {/* Floating Controls */}
-                    <div className="absolute top-3.5 right-3.5 flex items-center gap-1.5 opacity-60 group-hover:opacity-100 transition-all z-10">
-                      <button
-                        onClick={(e) => { e.stopPropagation(); moveEx(index, "up"); }}
-                        disabled={index === 0}
-                        className="bg-slate-950 text-slate-400 w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-slate-850 shadow-md hover:text-[#39FF14] disabled:opacity-30 disabled:hover:text-slate-400 flex items-center justify-center transition-all cursor-pointer"
-                        title="Mover para cima"
-                      >
-                        <ChevronUp className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={(e) => { e.stopPropagation(); moveEx(index, "down"); }}
-                        disabled={index === (edited.exercises || []).length - 1}
-                        className="bg-slate-950 text-slate-400 w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-slate-850 shadow-md hover:text-[#39FF14] disabled:opacity-30 disabled:hover:text-slate-400 flex items-center justify-center transition-all cursor-pointer"
-                        title="Mover para baixo"
-                      >
-                        <ChevronDown className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setExerciseToSwap(ex);
-                          setSwapSearchQuery("");
-                          setSwapCategoryFilter("TODOS");
-                        }}
-                        className="bg-cyan-500/10 hover:bg-cyan-500/25 text-cyan-400 hover:text-cyan-200 w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-cyan-500/30 hover:border-cyan-400 shadow-md flex items-center justify-center transition-all cursor-pointer group/swap active:scale-95"
-                        title={ex.executionMethod === "complex_contrast"
-                          ? `Trocar Estágio ${ex.blockTag || "1A"} por outro da Biblioteca (ex: Meio Agachamento Isométrico IMTP)`
-                          : "Trocar exercício por outro da Biblioteca"}
-                      >
-                        <ArrowLeftRight className="w-3.5 h-3.5 group-hover/swap:rotate-180 transition-transform duration-300" />
-                      </button>
-                      <button
-                        onClick={(e) => { e.stopPropagation(); saveExerciseToLibrary(ex); }}
-                        className="bg-slate-950 text-slate-400 w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-slate-850 shadow-md hover:text-blue-400 flex items-center justify-center transition-all cursor-pointer"
-                        title="Salvar na Biblioteca para acervo 💾"
-                      >
-                        <Bookmark className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={(e) => { e.stopPropagation(); duplicateBlock(ex); }}
-                        className="bg-slate-950 text-slate-400 w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-slate-850 shadow-md hover:text-amber-400 flex items-center justify-center transition-all cursor-pointer"
-                        title="Duplicar Exercício"
-                      >
-                        <Copy className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={(e) => { e.stopPropagation(); removeEx(ex.id); }}
-                        className="bg-red-950/20 text-red-400 border border-red-900/40 w-7 h-7 sm:w-8 sm:h-8 rounded-lg hover:bg-red-500 hover:text-slate-950 flex items-center justify-center transition-all cursor-pointer"
-                        title="Excluir exercício"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                    {/* Non-overlapping Top Action Toolbar */}
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 mb-3 border-b border-slate-850/80">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-8 h-8 rounded-xl bg-[#39FF14]/10 border border-[#39FF14]/20 flex items-center justify-center text-[#39FF14] text-xs font-black italic shrink-0">
+                          #{index + 1}
+                        </div>
+                        <div className="min-w-0">
+                          <h4 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-100 group-hover:text-[#39FF14] transition-colors truncate flex items-center gap-2">
+                            <span>{ex.name || "Sem Nome"}</span>
+                            {exerciseToSwap?.id === ex.id && (
+                              <span className="px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider bg-cyan-500 text-slate-950 flex items-center gap-1 shadow-xs animate-pulse">
+                                <ArrowLeftRight className="w-3 h-3" />
+                                <span>Em Troca</span>
+                              </span>
+                            )}
+                          </h4>
+                          <p className="text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                            {ex.muscleGroup || "GERAL"}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                        <button
+                          onClick={(e) => { e.stopPropagation(); moveEx(index, "up"); }}
+                          disabled={index === 0}
+                          className="bg-slate-950 text-slate-400 w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-slate-850 shadow-md hover:text-[#39FF14] disabled:opacity-30 disabled:hover:text-slate-400 flex items-center justify-center transition-all cursor-pointer"
+                          title="Mover para cima"
+                        >
+                          <ChevronUp className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={(e) => { e.stopPropagation(); moveEx(index, "down"); }}
+                          disabled={index === (edited.exercises || []).length - 1}
+                          className="bg-slate-950 text-slate-400 w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-slate-850 shadow-md hover:text-[#39FF14] disabled:opacity-30 disabled:hover:text-slate-400 flex items-center justify-center transition-all cursor-pointer"
+                          title="Mover para baixo"
+                        >
+                          <ChevronDown className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setExerciseToSwap(ex);
+                            setSwapSearchQuery("");
+                            setSwapCategoryFilter("TODOS");
+                          }}
+                          className="bg-cyan-500/10 hover:bg-cyan-500/25 text-cyan-400 hover:text-cyan-200 w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-cyan-500/30 hover:border-cyan-400 shadow-md flex items-center justify-center transition-all cursor-pointer group/swap active:scale-95"
+                          title={ex.executionMethod === "complex_contrast"
+                            ? `Trocar Estágio ${ex.blockTag || "1A"} por outro da Biblioteca (ex: Meio Agachamento Isométrico IMTP)`
+                            : "Trocar exercício por outro da Biblioteca"}
+                        >
+                          <ArrowLeftRight className="w-3.5 h-3.5 group-hover/swap:rotate-180 transition-transform duration-300" />
+                        </button>
+                        <button
+                          onClick={(e) => { e.stopPropagation(); saveExerciseToLibrary(ex); }}
+                          className="bg-slate-950 text-slate-400 w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-slate-850 shadow-md hover:text-blue-400 flex items-center justify-center transition-all cursor-pointer"
+                          title="Salvar na Biblioteca para acervo 💾"
+                        >
+                          <Bookmark className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={(e) => { e.stopPropagation(); duplicateBlock(ex); }}
+                          className="bg-slate-950 text-slate-400 w-7 h-7 sm:w-8 sm:h-8 rounded-lg border border-slate-850 shadow-md hover:text-amber-400 flex items-center justify-center transition-all cursor-pointer"
+                          title="Duplicar Exercício"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={(e) => { e.stopPropagation(); removeEx(ex.id); }}
+                          className="bg-red-950/20 text-red-400 border border-red-900/40 w-7 h-7 sm:w-8 sm:h-8 rounded-lg hover:bg-red-500 hover:text-slate-950 flex items-center justify-center transition-all cursor-pointer"
+                          title="Excluir exercício"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
 
                     {!isExpanded ? (
                       /* COMPACT / COLLAPSED CARD MODE - EXTREMELY SPACE-EFFICIENT */
-                      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pr-32 sm:pr-40 md:pr-44">
-                        <div className="flex items-center gap-3 min-w-0 pr-4 sm:pr-0">
-                          <div className="w-8 h-8 rounded-xl bg-[#39FF14]/10 border border-[#39FF14]/20 flex items-center justify-center text-[#39FF14] text-xs font-black italic shrink-0">
-                            #{index + 1}
-                          </div>
-                          <div className="min-w-0">
-                            <h4 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-100 group-hover:text-[#39FF14] transition-colors truncate flex items-center gap-2">
-                              <span>{ex.name || "Sem Nome"}</span>
-                              {exerciseToSwap?.id === ex.id && (
-                                <span className="px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider bg-cyan-500 text-slate-950 flex items-center gap-1 shadow-xs animate-pulse">
-                                  <ArrowLeftRight className="w-3 h-3" />
-                                  <span>Em Troca</span>
-                                </span>
-                              )}
-                            </h4>
-                            <p className="text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                              {ex.muscleGroup || "GERAL"}
-                            </p>
-                          </div>
-                        </div>
+                      <div className="flex flex-wrap items-center justify-end gap-2">
 
                         {/* Quick Prescription Badges */}
                         <div className="flex flex-wrap items-center gap-2">

@@ -5123,6 +5123,7 @@ const EliteHubApp: FC<{
                 athletes={athletes}
                 selectedAthleteId={selectedId}
                 onSelectAthlete={(id) => setSelectedId(id)}
+                ensureAthleteLoaded={ensureAthleteLoaded}
               /></AiOnly>
             )}
 
