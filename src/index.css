@@ -677,6 +677,27 @@ body.light-theme #strava-share-card .text-white\/80 {
 body.light-theme #strava-share-card .text-black\/80 {
   color: rgba(0, 0, 0, 0.8) !important;
 }
+#lb-share-evolution-card {
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+body.light-theme #lb-share-evolution-card,
+body.light-theme #lb-share-evolution-card .text-white {
+  color: #ffffff !important;
+}
+body.light-theme #lb-share-evolution-card .text-slate-300 {
+  color: #cbd5e1 !important;
+}
+body.light-theme #lb-share-evolution-card .text-slate-400 {
+  color: #94a3b8 !important;
+}
+body.light-theme #lb-share-evolution-card .text-emerald-300,
+body.light-theme #lb-share-evolution-card .text-emerald-400 {
+  color: #34d399 !important;
+}
+body.light-theme #lb-share-evolution-card .text-amber-300 {
+  color: #fcd34d !important;
+}
 
 body.light-theme .text-white\/90,
 body.light-theme .text-white\/80,
@@ -2048,13 +2069,22 @@ body.light-theme .lb-dashboard-panel {
 .lb-dashboard-card[data-tone="training"] { --dash-card-bg: #102528; --dash-card-border: #31585c; --dash-accent: #8edee0; }
 .lb-dashboard-card[data-tone="performance"] { --dash-card-bg: #1d2715; --dash-card-border: #4b5e31; --dash-accent: #c2e69c; }
 .lb-dashboard-card[data-tone="weekly"] { --dash-card-bg: #282115; --dash-card-border: #645235; --dash-accent: #f0d199; }
+.lb-dashboard-card[data-tone="symmetry"] { --dash-card-bg: #12212e; --dash-card-border: #33516d; --dash-accent: #9fd2ff; }
+.lb-dashboard-card[data-tone="records"] { --dash-card-bg: #1f1b13; --dash-card-border: #624e2d; --dash-accent: #f3ce84; }
+.lb-dashboard-card[data-tone="onboarding"] { --dash-card-bg: #10212b; --dash-card-border: #2f5469; --dash-accent: #7dd3fc; }
 .lb-dashboard-card[data-tone="goal"] { --dash-card-bg: #211a2d; --dash-card-border: #55416c; --dash-accent: #d5b9f3; }
 body.light-theme .lb-dashboard-card { --dash-card-bg: #f4f7fc; --dash-card-border: #c7d4e5; --dash-accent: #284f7b; }
 body.light-theme .lb-dashboard-card[data-tone="readiness"] { --dash-card-bg: #effaf5; --dash-card-border: #bbddce; --dash-accent: #126244; }
 body.light-theme .lb-dashboard-card[data-tone="training"] { --dash-card-bg: #edfafa; --dash-card-border: #bbdbdc; --dash-accent: #125d65; }
 body.light-theme .lb-dashboard-card[data-tone="performance"] { --dash-card-bg: #f3faeb; --dash-card-border: #ceddbb; --dash-accent: #48652b; }
 body.light-theme .lb-dashboard-card[data-tone="weekly"] { --dash-card-bg: #fff9ec; --dash-card-border: #e7d6b4; --dash-accent: #765321; }
+body.light-theme .lb-dashboard-card[data-tone="symmetry"] { --dash-card-bg: #eff6ff; --dash-card-border: #c4d7ef; --dash-accent: #1f4f85; }
+body.light-theme .lb-dashboard-card[data-tone="records"] { --dash-card-bg: #fff9eb; --dash-card-border: #e7d2a8; --dash-accent: #7a5216; }
+body.light-theme .lb-dashboard-card[data-tone="onboarding"] { --dash-card-bg: #eef7fd; --dash-card-border: #bdd9eb; --dash-accent: #0f567a; }
 body.light-theme .lb-dashboard-card[data-tone="goal"] { --dash-card-bg: #f7f3ff; --dash-card-border: #d9cce9; --dash-accent: #63417d; }
+body.light-theme .lb-dashboard-panel .bg-slate-800\/70 { background-color: rgba(148, 163, 184, 0.28) !important; }
+body.light-theme .lb-dashboard-panel .bg-slate-900\/30,
+body.light-theme .lb-dashboard-panel .bg-slate-900\/35 { background-color: rgba(255, 255, 255, 0.72) !important; }
 .lb-dashboard-panel .text-white, .lb-dashboard-panel .text-slate-300 { color: var(--dash-text) !important; }
 .lb-dashboard-panel .text-slate-400, .lb-dashboard-panel .text-slate-500, .lb-dashboard-panel .text-slate-600, .lb-dashboard-panel .text-slate-700 { color: var(--dash-muted) !important; }
 body.light-theme .lb-dashboard-panel :is(.text-slate-400, .text-slate-500, .text-slate-600, .text-slate-700) { color: var(--dash-muted) !important; }

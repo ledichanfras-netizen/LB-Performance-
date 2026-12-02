@@ -18,6 +18,9 @@ export function validateSportsPayload(athletes:any[]){
   for(const w of array(a.wellness,'prontidão',1000)){
    date(w.date,'data da prontidão');
    for(const key of ['fatigue','stress','soreness','mood','cognitiveLoad','travelFatigue','sleepQuality','emotionalReadiness','psychologicalReadiness'])boundedNumber(w[key],key,0,10);
+   if(w.sorenessType!==undefined&&w.sorenessType!==null&&!['doms','symptom'].includes(w.sorenessType))invalid('tipo de dor');
+   if(w.sorenessRegions!==undefined&&w.sorenessRegions!==null){if(!Array.isArray(w.sorenessRegions)||w.sorenessRegions.length>30||w.sorenessRegions.some((r:any)=>typeof r!=='string'||!r.trim()||r.length>120))invalid('regiões de dor');}
+   if(w.sorenessNotes!==undefined&&w.sorenessNotes!==null&&(typeof w.sorenessNotes!=='string'||w.sorenessNotes.length>500))invalid('observação da dor');
    const normalized = normalizeReadinessScore(w);
    boundedNumber(w.sleep,'sono',0,24);boundedNumber(w.calculatedSleepHours,'horas de sono',0,24);boundedNumber(normalized.readinessScore,'prontidão',0,100);
    // Compatibility for already-open clients and cached snapshots with NUMERIC strings.

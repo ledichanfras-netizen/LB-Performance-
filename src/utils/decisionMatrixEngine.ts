@@ -10,6 +10,7 @@ import {
   DecisionConfidence
 } from "../types";
 import { calculateACWR, calculateReadiness } from "../utils";
+import { formatSorenessSummary, normalizeSorenessRegions, normalizeSorenessType } from "./wellnessSoreness";
 
 // ==========================================
 // MATRIZ MESTRE DE DECISÃO LB (REFERÊNCIA DE MENTORIA)
@@ -932,13 +933,28 @@ export function generateAthleteDecisionMatrix(
     ? (typeof latestWellness.readinessScore === "number" ? latestWellness.readinessScore : calculateReadiness(latestWellness)) 
     : 0;
 
+  const sorenessSummary = latestWellness ? formatSorenessSummary(latestWellness) : null;
+  const sorenessType = latestWellness ? normalizeSorenessType(latestWellness.sorenessType) : undefined;
+  const sorenessRegions = latestWellness ? normalizeSorenessRegions(latestWellness.sorenessRegions) : [];
+
+  if (latestWellness && (latestWellness.soreness > 0 && sorenessType === "symptom")) {
+    attentionSignals.push({
+      id: "att-dor-sintoma",
+      type: "prontidao_baixa",
+      title: `⚠️ Dor Sintoma Relatada (${latestWellness.soreness}/10)${sorenessRegions.length ? ` — ${sorenessRegions.slice(0, 3).join(", ")}` : ""}`,
+      severity: latestWellness.soreness >= 5 ? "critico" : "atencao",
+      description: `O atleta classificou a dor como Sintoma/Alerta${sorenessRegions.length ? ` em ${sorenessRegions.join(", ")}` : ""}${latestWellness.sorenessNotes ? ` (${latestWellness.sorenessNotes})` : ""}.`,
+      actionRecommendation: "Triagem pré-treino obrigatória antes de cargas máximas, sprints ou saltos no segmento afetado."
+    });
+  }
+
   if (latestWellness && (latestWellness.soreness > 3 || latestWellness.fatigue > 3 || latestWellness.sleep < 3)) {
     attentionSignals.push({
       id: "att-prontidao-baixa",
       type: "prontidao_baixa",
       title: `Prontidão Diária Comprometida (${Math.round(readinessScore)}%)`,
       severity: readinessScore < 50 ? "critico" : "atencao",
-      description: `Relato de dor muscular (${latestWellness.soreness}/5), fadiga elevada (${latestWellness.fatigue}/5) ou sono insuficiente (${latestWellness.sleep}/5).`,
+      description: `Relato de dor muscular (${latestWellness.soreness}/10${sorenessSummary ? ` — ${sorenessSummary}` : ""}), fadiga elevada (${latestWellness.fatigue}/10) ou sono insuficiente (${latestWellness.sleep}h).`,
       actionRecommendation: "Aplicar modulação autorregulada (RPE -2), estender aquecimento e priorizar recuperação."
     });
   }

@@ -1,5 +1,6 @@
 import type { WellnessEntry } from '../types';
 import { calculateReadiness } from '../utils';
+import { normalizeSorenessRegions, normalizeSorenessType } from './wellnessSoreness';
 
 /** API numeric values can be serialized as strings. Blank values stay missing, never zero. */
 export function readinessNumber(value: unknown, max = 10): number | undefined {
@@ -24,6 +25,11 @@ export function readinessForDisplay(entry: WellnessEntry): WellnessEntry {
   }
   normalized.sleepHoursFormatted = entry.sleepHoursFormatted || raw.sleep_hours_formatted as string | undefined;
   normalized.isMatchDay = entry.isMatchDay ?? raw.is_match_day as boolean | undefined;
+  normalized.sorenessType = normalizeSorenessType(entry.sorenessType ?? raw.soreness_type);
+  normalized.sorenessRegions = normalizeSorenessRegions(entry.sorenessRegions ?? raw.soreness_regions);
+  normalized.sorenessNotes = typeof (entry.sorenessNotes ?? raw.soreness_notes) === 'string'
+    ? String(entry.sorenessNotes ?? raw.soreness_notes)
+    : undefined;
   const core = [normalized.fatigue, normalized.stress, normalized.soreness, normalized.mood, normalized.cognitiveLoad];
   const hasSleep = normalized.sleep !== undefined || normalized.calculatedSleepHours !== undefined || normalized.sleepQuality !== undefined;
   if (normalized.readinessScore === undefined && hasSleep && core.every(v => v !== undefined)) {

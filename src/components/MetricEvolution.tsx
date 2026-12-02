@@ -258,7 +258,12 @@ export default function MetricEvolution({
         {compact ? (
           <>
             <div className="flex flex-wrap justify-between items-baseline gap-2 mb-3">
-              <h4 className="text-sm font-black text-white">{athleteView ? 'Força · IMTP' : 'IMTP'}</h4>
+              <div className="flex flex-wrap items-baseline gap-2">
+                <h4 className="text-sm font-black text-white">{athleteView ? 'Força · IMTP' : 'IMTP'}</h4>
+                {imtpPeakStats.latest && imtpAll.length > 1 && Math.max(...imtpAll.map((p) => p.peakForceKgf ?? 0)) === imtpPeakStats.latest.value && (
+                  <span className="text-xs font-black text-brand-primary">Recorde pessoal</span>
+                )}
+              </div>
               <p className="text-xs text-slate-400">
                 {latestImtpPoint ? `Última avaliação: ${metricDateLabel(latestImtpPoint.time, true)}` : 'Sem avaliação registrada'}
               </p>
@@ -310,6 +315,18 @@ export default function MetricEvolution({
                 </p>
               </div>
             </div>
+            {imtpRelStats.latest && (
+              <p className="text-xs text-slate-400 mt-3 pt-2.5 border-t border-slate-700/30">
+                <strong className="text-white">
+                  {imtpRelStats.latest.value >= 2.5
+                    ? 'Zona forte'
+                    : imtpRelStats.latest.value >= 2.0
+                    ? 'Zona competitiva'
+                    : 'Base em construção'}
+                </strong>
+                {' · '}Força relativa sustenta desacelerações, sprints e protege articulações.
+              </p>
+            )}
             <details className="mt-3">
               <summary className="text-xs font-black text-brand-primary cursor-pointer py-2">
                 Ver histórico de IMTP e força relativa
@@ -408,7 +425,12 @@ export default function MetricEvolution({
               <>
                 <div className="flex flex-wrap justify-between items-start gap-3">
                   <div>
-                    <h4 className="text-sm font-black text-white">{athleteView ? s.athleteTitle : s.name}</h4>
+                    <div className="flex flex-wrap items-baseline gap-2">
+                      <h4 className="text-sm font-black text-white">{athleteView ? s.athleteTitle : s.name}</h4>
+                      {latest && history.length > 1 && Math.max(...history.map((p) => p.value)) === latest.value && (
+                        <span className="text-xs font-black text-brand-primary">Recorde pessoal</span>
+                      )}
+                    </div>
                     <p className="text-xs text-slate-400 mt-1">
                       {latest ? `Última avaliação: ${metricDateLabel(latest.time, true)}` : 'Sem avaliação registrada'}
                     </p>
@@ -426,6 +448,27 @@ export default function MetricEvolution({
                     </p>
                   </div>
                 </div>
+                {latest && (
+                  <p className="text-xs text-slate-400 mt-2.5 pt-2.5 border-t border-slate-700/30">
+                    <strong className="text-white">
+                      {s.key === 'rsi'
+                        ? latest.value >= 2.0
+                          ? 'Zona elástica elite'
+                          : latest.value >= 1.5
+                          ? 'Zona reativa boa'
+                          : 'Em desenvolvimento'
+                        : latest.value >= 42
+                        ? 'Potência vertical alta'
+                        : latest.value >= 34
+                        ? 'Potência estável'
+                        : 'Base em construção'}
+                    </strong>
+                    {' · '}
+                    {s.key === 'rsi'
+                      ? 'Mede a velocidade de reação no contato com o solo em mudanças de direção.'
+                      : 'Indica potência dos membros inferiores e frescor do sistema nervoso.'}
+                  </p>
+                )}
                 <details className="mt-3">
                   <summary className="text-xs font-black text-brand-primary cursor-pointer py-2">Ver histórico de {s.name}</summary>
                   <div className="mt-3">{chart}</div>

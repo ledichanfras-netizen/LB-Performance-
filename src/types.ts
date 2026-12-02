@@ -120,6 +120,14 @@ export interface MatchEvent {
   postGameNotes?: string;
 }
 
+export interface PerformanceTargets {
+  cmjTargetCm?: number;
+  imtpRelTargetKgfKg?: number;
+  adherenceTargetPct?: number;
+  maxAsymmetryPct?: number;
+  targetFatPct?: number;
+}
+
 export interface Athlete {
   followUpType?: import('./utils/followUp').FollowUpType;
   reassessmentPlan?: import('./utils/reassessment').ReassessmentPlan | null;
@@ -149,6 +157,7 @@ export interface Athlete {
   weight?: number;
   height?: number;
   goal?: string;
+  performanceTargets?: PerformanceTargets;
   weeklyFrequency?: number;
   isTournamentMode?: boolean;
   anamnesis?: AnamnesisRecord[];
@@ -175,6 +184,9 @@ export interface WellnessEntry {
   sleep: number;   
   stress: number;  
   soreness: number; 
+  sorenessType?: 'doms' | 'symptom';
+  sorenessRegions?: string[];
+  sorenessNotes?: string;
   mood: number;    
   cognitiveLoad: number; 
   travelFatigue?: number; // 1-5

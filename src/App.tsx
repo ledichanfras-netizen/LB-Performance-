@@ -27,6 +27,23 @@ import ComprehensiveReassessmentReport from "./components/ComprehensiveReassessm
 import { WorkoutCyclesSummary } from "./components/WorkoutCyclesSummary";
 import { MarkMissedWorkoutModal } from "./components/MarkMissedWorkoutModal";
 import { orderedExercises } from "./utils/exerciseOrder";
+import {
+  SORENESS_BODY_REGIONS,
+  SORENESS_PAIN_TYPE_META,
+  SORENESS_SIDE_OPTIONS,
+  formatSorenessRegionLabel,
+  formatSorenessSummary,
+  normalizeSorenessRegions,
+  normalizeSorenessType,
+  type SorenessPainType,
+  type SorenessSide,
+} from "./utils/wellnessSoreness";
+import {
+  buildTriageReminderMessage,
+  computeCalibratedLbx,
+  computeCoachRosterTriage,
+} from "./utils/performanceInsights";
+import PostWorkoutFeedbackModal from "./components/PostWorkoutFeedbackModal";
 import SettingsPage from "./pages/Settings";
 import React, { FC, useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import {
@@ -784,7 +801,7 @@ const EliteHubApp: FC<{
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [dashboardFilter, setDashboardFilter] = useState<
-    "all" | "elite" | "low-readiness" | "scheduled-today"
+    "all" | "critical-alerts" | "missing-checkin" | "scheduled-today" | "reassessment-due" | "retention-risk" | "elite" | "low-readiness"
   >("all");
   const [searchTerm, setSearchTerm] = useState("");
   const [showDropdown, setShowDropdown] = useState(false);
@@ -794,102 +811,47 @@ const EliteHubApp: FC<{
 
   const performanceAthletes = useMemo(()=>athletes.filter(a=>!isAssessmentOnly(a)),[athletes]);
 
+  const coachRosterTriage = useMemo(
+    () => computeCoachRosterTriage(performanceAthletes, getLocalDateString()),
+    [performanceAthletes],
+  );
+
   const featuredAthletesList = useMemo(() => {
-    const today = getLocalDateString();
-    let list = performanceAthletes;
+    let rows = coachRosterTriage.rows;
     switch (dashboardFilter) {
-      case "elite":
-        list = performanceAthletes.filter((a) => a.competitiveLevel === "elite");
+      case "critical-alerts":
+        rows = rows.filter((r) => r.isCriticalAlertToday);
         break;
-      case "low-readiness":
-        list = performanceAthletes.filter((a) => {
-          const todayWell = (a.wellness || []).find(
-            (w) => w.date && w.date.startsWith(today),
-          );
-          return todayWell && (todayWell.readinessScore || 0) < 50;
-        });
+      case "missing-checkin":
+        rows = rows.filter((r) => !r.hasWellnessToday);
         break;
       case "scheduled-today":
-        list = performanceAthletes.filter((a) =>
-          (a.workouts || []).some((wk) => wk.date && wk.date.startsWith(today)),
+        rows = rows.filter((r) => r.hasScheduledToday);
+        break;
+      case "reassessment-due":
+        rows = rows.filter(
+          (r) => r.reassessmentStatus === "overdue" || r.reassessmentStatus === "today" || r.reassessmentStatus === "upcoming",
         );
+        break;
+      case "retention-risk":
+        rows = rows.filter((r) => r.isRetentionRisk);
+        break;
+      case "elite":
+        rows = rows.filter((r) => r.athlete.competitiveLevel === "elite");
+        break;
+      case "low-readiness":
+        rows = rows.filter((r) => r.isLowReadinessToday);
         break;
       case "all":
       default:
-        list = performanceAthletes;
         break;
     }
 
-    const mapped = list.map((ath) => {
-      const workouts = ath.workouts || [];
-      const external = ath.externalSessions || [];
-      const computedAcwr = calculateACWR(workouts, external);
-
-      const acute = Math.round(computedAcwr.acute);
-      const chronic = Math.round(computedAcwr.chronic);
-      const acwr = computedAcwr.ratio;
-
-      const status = computedAcwr.status.toUpperCase();
-      const statusColor = acwr === null ? "bg-slate-100 text-slate-600 border-slate-300" : acwr > 1.3 ? "bg-orange-100 text-orange-800 border-orange-300" : acwr < .8 ? "bg-amber-100 text-amber-800 border-amber-300" : "bg-emerald-100 text-emerald-800 border-emerald-300";
-
-      const todayWell = (ath.wellness || []).find((w) => w.date && w.date.startsWith(today));
-      const readinessDisplay = todayWell && todayWell.readinessScore !== undefined
-        ? `${todayWell.readinessScore}%`
-        : "—";
-      const isLowReadinessToday = todayWell && (todayWell.readinessScore || 0) < 50;
-      const readiness = todayWell && todayWell.readinessScore !== undefined ? todayWell.readinessScore : null;
-      const sono = (() => {
-        if (!todayWell) return "—";
-        if (todayWell.sleepHoursFormatted) return todayWell.sleepHoursFormatted;
-        if (todayWell.sleep !== undefined && todayWell.sleep !== null) {
-          const s = safeParseFloat(todayWell.sleep);
-          if (!isNaN(s)) {
-            const h = Math.floor(s);
-            const m = Math.round((s - h) * 60);
-            return m === 0 ? `${h}h` : `${h}h ${m}m`;
-          }
-        }
-        return "—";
-      })();
-      const obs = ath.injuryHistory || "Regular monitorado";
-
-      return {
-        id: ath.id,
-        name: ath.name,
-        dob: ath.dob,
-        photoUrl: ath.photoUrl,
-        esporte: ath.modality || "Geral",
-        acute,
-        chronic,
-        acwr,
-        status,
-        statusColor,
-        readiness,
-        readinessDisplay,
-        isLowReadinessToday,
-        hasWellnessToday: !!todayWell,
-        sono,
-        obs,
-        isSelected: selectedId === ath.id
-      };
-    });
-
-    const getRiskSeverity = (acwr: number | null) => {
-      if (acwr === null) return 0;
-      if (acwr > 1.3) return 3; // High risk ("RISCO ALTO") first
-      if (acwr < 0.85) return 2; // Under-training ("RISCO BAIXO") second
-      return 1; // Good/Ideal zone ("ZONA IDEAL") last
-    };
-
-    return mapped.sort((a, b) => {
-      const sevA = getRiskSeverity(a.acwr);
-      const sevB = getRiskSeverity(b.acwr);
-      if (sevA !== sevB) {
-        return sevB - sevA; // High severity first
-      }
-      return (b.acwr ?? -1) - (a.acwr ?? -1); // Higher ACWR of that category first
-    });
-  }, [performanceAthletes, selectedId, dashboardFilter]);
+    return rows.map((r) => ({
+      ...r,
+      isSelected: selectedId === r.id,
+    }));
+  }, [coachRosterTriage.rows, selectedId, dashboardFilter]);
 
   const [activeTab, setActiveTab] = useState<
     "dash" | "training" | "assessment" | "ai-modeling" | "premium" | "info" | "injuries" | "competitions"
@@ -918,27 +880,10 @@ const EliteHubApp: FC<{
 
   const [showNotifications, setShowNotifications] = useState(false);
 
-  const filteredAthletes = useMemo(() => {
-    const today = getLocalDateString();
-    switch (dashboardFilter) {
-      case "elite":
-        return performanceAthletes.filter((a) => a.competitiveLevel === "elite");
-      case "low-readiness":
-        return performanceAthletes.filter((a) => {
-          const todayWell = (a.wellness || []).find(
-            (w) => w.date && w.date.startsWith(today),
-          );
-          return todayWell && (todayWell.readinessScore || 0) < 50;
-        });
-      case "scheduled-today":
-        return performanceAthletes.filter((a) =>
-          (a.workouts || []).some((wk) => wk.date && wk.date.startsWith(today)),
-        );
-      case "all":
-      default:
-        return performanceAthletes;
-    }
-  }, [performanceAthletes, dashboardFilter]);
+  const filteredAthletes = useMemo(
+    () => featuredAthletesList.map((r) => r.athlete),
+    [featuredAthletesList],
+  );
 
   // Retention Layer: Memoized notification calculation
   const notifications = useMemo(() => {
@@ -1197,6 +1142,8 @@ const EliteHubApp: FC<{
       | "edit-workout"
       | "active-session"
       | "strava-share"
+      | "post-workout-feedback"
+      | "athlete-invite-prompt"
       | "community-feed"
       | "assessment"
       | "ai"
@@ -2621,103 +2568,138 @@ const EliteHubApp: FC<{
                     );
                   })()}
 
-                  {/* Dashboard Stats / Overview */}
-                  <div className="w-full grid grid-cols-2 md:grid-cols-4 gap-4 mb-12">
+                  {/* Dashboard Triage KPIs (Triagem Diária do Treinador) */}
+                  <div className="w-full grid grid-cols-2 lg:grid-cols-4 gap-4 mb-5">
                     {[
                       {
-                        key: "all",
-                        label: "Atletas Totais",
-                        value: performanceAthletes.length,
-                        icon: Users,
-                        color: "brand-primary",
+                        key: "critical-alerts" as const,
+                        label: "Alertas Críticos Hoje",
+                        sub: "Dor sintoma, prontidão <50% ou ACWR >1.3",
+                        value: coachRosterTriage.counts.criticalAlerts,
+                        icon: ShieldAlert,
+                        accent: "text-rose-400",
                       },
                       {
-                        key: "elite",
-                        label: "Atletas Elite",
-                        value: performanceAthletes.filter(
-                          (a) => a.competitiveLevel === "elite",
-                        ).length,
-                        icon: Activity,
-                        color: "brand-secondary",
+                        key: "missing-checkin" as const,
+                        label: "Check-in Pendente Hoje",
+                        sub: "Ainda não responderam prontidão",
+                        value: coachRosterTriage.counts.missingCheckin,
+                        icon: ClipboardCheck,
+                        accent: "text-amber-400",
                       },
                       {
-                        key: "low-readiness",
-                        label: "Baixa Prontidão Hoje",
-                        value: performanceAthletes.filter((a) => {
-                          const today = getLocalDateString();
-                          const todayWell = (a.wellness || []).find(
-                            (w) => w.date && w.date.startsWith(today),
-                          );
-                          return todayWell && (todayWell.readinessScore || 0) < 50;
-                        }).length,
-                        icon: Flame,
-                        color: "brand-primary",
-                      },
-                      {
-                        key: "scheduled-today",
-                        label: "Atletas com Treino agendado no dia",
-                        value: performanceAthletes.filter((a) =>
-                          (a.workouts || []).some(
-                            (wk) =>
-                              wk.date && wk.date.startsWith(getLocalDateString()),
-                          ),
-                        ).length,
+                        key: "scheduled-today" as const,
+                        label: "Execução de Hoje",
+                        sub: `${coachRosterTriage.counts.completedToday} concluído(s) no dia`,
+                        value: `${coachRosterTriage.counts.completedToday}/${coachRosterTriage.counts.scheduledToday}`,
                         icon: Calendar,
-                        color: "brand-secondary",
+                        accent: "text-brand-primary",
                       },
-                    ].map(
-                      (stat) =>
-                        stat && (
-                          <button
-                            key={stat.key}
-                            onClick={() =>
-                              setDashboardFilter((prev) =>
-                                prev === stat.key ? "all" : (stat.key as any),
-                              )
-                            }
-                            className={`w-full text-left bg-slate-900/40 border p-6 rounded-[2rem] backdrop-blur-xl group hover:border-brand-primary/30 transition-all focus:outline-none ${dashboardFilter === stat.key ? "border-brand-primary bg-slate-800/80 scale-[1.02] shadow-[0_0_20px_rgba(57,255,20,0.15)]" : "border-slate-800/50"}`}
-                          >
-                            <div className="flex items-center justify-between mb-2">
-                              <stat.icon
-                                className={`w-5 h-5 text-${stat.color}`}
-                              />
-                              <div
-                                className={`flex h-1.5 w-1.5 rounded-full ${dashboardFilter === stat.key ? "bg-brand-primary shadow-[0_0_8px_rgba(57,255,20,0.8)]" : "bg-slate-700"}`}
-                              />
-                            </div>
-                            <div className="text-2xl font-black text-white leading-none mb-1">
-                              {stat.value}
-                            </div>
-                            <div className="text-[9px] font-black text-slate-500 uppercase tracking-widest leading-none group-hover:text-slate-300 transition-colors">
-                              {stat.label}
-                            </div>
-                          </button>
-                        ),
+                      {
+                        key: "reassessment-due" as const,
+                        label: "Reavaliações (7 dias)",
+                        sub: "Vencidas, hoje ou próximas",
+                        value: coachRosterTriage.counts.reassessmentDue,
+                        icon: Activity,
+                        accent: "text-sky-400",
+                      },
+                    ].map((stat) => (
+                      <button
+                        key={stat.key}
+                        type="button"
+                        onClick={() =>
+                          setDashboardFilter((prev) =>
+                            prev === stat.key ? "all" : stat.key,
+                          )
+                        }
+                        className={`w-full text-left bg-slate-900/50 border p-5 rounded-3xl backdrop-blur-xl group hover:border-brand-primary/40 transition-all focus:outline-none ${
+                          dashboardFilter === stat.key
+                            ? "border-brand-primary bg-slate-800/80 shadow-[0_0_20px_rgba(57,255,20,0.12)]"
+                            : "border-slate-800/60"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between mb-2">
+                          <stat.icon className={`w-5 h-5 ${stat.accent}`} />
+                          <span className="text-[10px] font-bold text-slate-400">
+                            {dashboardFilter === stat.key ? "Filtro ativo" : "Filtrar"}
+                          </span>
+                        </div>
+                        <div className="text-2xl font-black text-white tabular-nums leading-none mb-1.5">
+                          {stat.value}
+                        </div>
+                        <div className="text-xs font-black text-slate-200 leading-tight">
+                          {stat.label}
+                        </div>
+                        <p className="text-[11px] text-slate-400 mt-1 leading-snug">
+                          {stat.sub}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Quick Secondary Filters (Elenco, Evasão, Elite) */}
+                  <div className="w-full flex flex-wrap items-center justify-between gap-2 mb-6">
+                    <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-slate-900/60 border border-slate-800/70">
+                      {[
+                        { key: "all" as const, label: `Todos (${coachRosterTriage.counts.all})` },
+                        { key: "retention-risk" as const, label: `Risco de evasão (${coachRosterTriage.counts.retentionRisk})` },
+                        { key: "elite" as const, label: `Elite (${coachRosterTriage.counts.elite})` },
+                        { key: "low-readiness" as const, label: "Prontidão <50%" },
+                      ].map((tab) => (
+                        <button
+                          key={tab.key}
+                          type="button"
+                          onClick={() => setDashboardFilter(tab.key)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
+                            dashboardFilter === tab.key
+                              ? "bg-brand-primary text-brand-dark"
+                              : "text-slate-400 hover:text-white"
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {dashboardFilter !== "all" && (
+                      <button
+                        type="button"
+                        onClick={() => setDashboardFilter("all")}
+                        className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white rounded-xl text-xs font-bold border border-slate-800 transition-all"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>Limpar filtro</span>
+                      </button>
                     )}
                   </div>
 
-                  {dashboardFilter !== "all" && (
-                    <div className="w-full flex items-center justify-between bg-brand-primary/5 border border-brand-primary/10 rounded-2xl px-6 py-3.5 mb-6 text-sm font-black text-white uppercase tracking-wider backdrop-blur-md animate-fadeIn">
-                      <div className="flex items-center gap-3">
-                        <div className="w-2 h-2 rounded-full bg-brand-primary animate-ping" />
-                        <span>
-                          Filtrando por:{" "}
-                          <span className="text-brand-primary">
-                            {dashboardFilter === "elite" && "Atletas Elite"}
-                            {dashboardFilter === "low-readiness" &&
-                              "Atletas com Baixa Prontidão"}
-                            {dashboardFilter === "scheduled-today" &&
-                              "Atletas com Treino Agendado no Dia"}
-                          </span>
-                        </span>
+                  {/* Coach Quick Onboarding Checklist (shown only until roster has >=2 athletes and at least 1 prescribed workout) */}
+                  {(athletes.length < 2 || !athletes.some((a) => (a.workouts || []).length > 0)) && (
+                    <div className="w-full mb-5 rounded-3xl border border-brand-primary/30 bg-slate-900/50 p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                      <div className="space-y-1">
+                        <p className="text-xs font-black uppercase tracking-wider text-brand-primary flex items-center gap-2">
+                          <Sparkles className="w-4 h-4" />
+                          Primeiros Passos do Treinador
+                        </p>
+                        <p className="text-xs text-slate-300">
+                          Cadastre seu atleta, gere o link de acesso e prescreva o primeiro treino para ativar o monitoramento em tempo real.
+                        </p>
                       </div>
-                      <button
-                        onClick={() => setDashboardFilter("all")}
-                        className="flex items-center gap-1.5 px-3 py-1 bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white rounded-lg text-[10px] font-bold tracking-widest border border-slate-800 transition-all active:scale-95 uppercase"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                        <span>Limpar Filtro</span>
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setModalState({ type: "athlete" })}
+                          className="px-3.5 py-2 rounded-xl bg-brand-primary text-brand-dark text-xs font-black hover:brightness-110 transition-all"
+                        >
+                          1. Cadastrar Atleta
+                        </button>
+                        <Link
+                          to="/configuracoes/acessos"
+                          className="px-3.5 py-2 rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition-all"
+                        >
+                          2. Gerar Convite de Acesso
+                        </Link>
+                      </div>
                     </div>
                   )}
 
@@ -2787,185 +2769,315 @@ const EliteHubApp: FC<{
                     <>
                       {/* ================== ACOMPANHAMENTO EM TEMPO REAL ================= */}
                       <div className="w-full border border-slate-800/80 bg-[#0d1324]/60 p-6 sm:p-8 rounded-[2rem] backdrop-blur-xl relative">
-                        <div className="absolute top-0 right-0 w-80 h-80 bg-[#39ff14]/5 rounded-full filter blur-[100px] pointer-events-none" />
-                        <div className="absolute bottom-0 left-0 w-80 h-80 bg-blue-500/5 rounded-full filter blur-[100px] pointer-events-none" />
-
                         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6 relative z-10">
                           <div>
-                            <h3 className="text-xs font-black uppercase tracking-widest text-[#39ff14] flex items-center gap-2">
-                              <span className="inline-block w-2 h-2 rounded-full bg-[#39ff14] animate-pulse" />
-                              Acompanhamento em Tempo Real dos Meus Atletas
+                            <h3 className="text-sm font-black uppercase tracking-wider text-brand-primary">
+                              Central de Triagem e Carga dos Atletas
                             </h3>
-                            <p className="text-[11px] text-slate-400 mt-1">
-                              Monitoramento dos registros de carga e prontidão dos atletas. Carga aguda, carga crônica, ACWR, nível de prontidão e sono. Clique em qualquer linha para abrir o painel individual completo.
+                            <p className="text-xs text-slate-400 mt-1">
+                              Carga interna semanal/crônica (UA = PSE × min), ACWR, prontidão de hoje e alertas automáticos. Clique em um atleta para abrir o painel completo.
                             </p>
                           </div>
                           <div className="flex items-center gap-2.5 self-start md:self-center">
                             <button
                               onClick={() => setModalState({ type: "athlete" })}
-                              className="flex items-center gap-2 px-4 py-2.5 bg-brand-primary text-brand-dark rounded-xl text-[10px] font-black uppercase tracking-widest hover:brightness-110 active:scale-95 transition-all shadow-[0_0_20px_rgba(57,255,20,0.2)]"
+                              className="flex items-center gap-2 px-4 py-2.5 bg-brand-primary text-brand-dark rounded-xl text-xs font-black hover:brightness-110 active:scale-95 transition-all whitespace-nowrap shrink-0"
                             >
-                              <Plus className="w-3.5 h-3.5" />
+                              <Plus className="w-4 h-4" />
                               <span>Adicionar Atleta</span>
                             </button>
-                            <div className="flex items-center gap-2 px-3 py-1 bg-[#39ff14]/10 border border-[#39ff14]/20 text-[#39ff14] text-[10px] font-bold uppercase rounded-lg">
-                              <span className="w-1.5 h-1.5 rounded-full bg-[#39ff14] animate-pulse" />
-                              Live Roster
-                            </div>
                           </div>
                         </div>
 
                         {featuredAthletesList.length === 0 ? (
-                          <div className="py-12 text-center text-slate-500 font-black uppercase text-[10px] tracking-wider italic">
+                          <div className="py-12 text-center text-slate-400 font-bold text-xs">
                             Nenhum atleta se enquadra no filtro ativo no momento.
                           </div>
                         ) : (
-                          <div className="overflow-x-auto rounded-xl border border-slate-800/50 relative z-10 no-scrollbar">
-                            <table className="w-full text-left border-collapse min-w-[900px]">
-                              <thead>
-                                <tr className="border-b border-slate-800/80 bg-[#070b16]/80 text-[10px] font-black uppercase text-slate-400 tracking-wider">
-                                  <th className="py-4 px-4">Atleta</th>
-                                  <th className="py-4 px-4 text-center">Esporte / Modalidade</th>
-                                  <th className="py-4 px-4 text-center">Carga Aguda (7D)</th>
-                                  <th className="py-4 px-4 text-center">Carga Crônica (28D)</th>
-                                  <th className="py-4 px-4 text-center">ACWR</th>
-                                  <th className="py-4 px-4 text-center">Status</th>
-                                  <th className="py-4 px-4 text-center text-blue-400">Readiness</th>
-                                  <th className="py-4 px-4 text-center">Sono</th>
-                                  <th className="py-4 px-4 font-normal">Observações</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {featuredAthletesList.map((ath) => {
-                                  const initials = ath.name
-                                    .split(" ")
-                                    .map((n) => n[0])
-                                    .join("")
-                                    .substring(0, 2)
-                                    .toUpperCase();
+                          <>
+                            {/* Mobile Triage Cards (< md) */}
+                            <div className="md:hidden space-y-3 relative z-10">
+                              {featuredAthletesList.map((ath) => {
+                                const reminderUrl = `https://wa.me/?text=${encodeURIComponent(buildTriageReminderMessage(ath))}`;
+                                return (
+                                  <div
+                                    key={ath.id}
+                                    onClick={() => {
+                                      setSelectedId(ath.id);
+                                      toast.success(`Carregando dashboard de ${ath.name}`, { id: "dash-sync" });
+                                    }}
+                                    className="rounded-2xl border border-slate-800/80 bg-slate-950/60 p-4 space-y-3 cursor-pointer"
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <div className="min-w-0">
+                                        <p className="text-sm font-black text-white truncate">
+                                          {ath.name}
+                                          {isBirthdayToday(ath.dob) ? " · 🎂" : ""}
+                                        </p>
+                                        <p className="text-[11px] text-slate-400">
+                                          {ath.esporte}
+                                          {ath.adherencePct !== null ? ` · Adesão 28d: ${ath.adherencePct}%` : ""}
+                                        </p>
+                                      </div>
+                                      <span
+                                        className={`text-xs font-black tabular-nums shrink-0 ${
+                                          ath.acwr === null
+                                            ? "text-slate-400"
+                                            : ath.acwr > 1.3
+                                            ? "text-rose-400"
+                                            : ath.acwr < 0.85
+                                            ? "text-amber-400"
+                                            : "text-emerald-400"
+                                        }`}
+                                      >
+                                        ACWR {typeof ath.acwr === "number" ? ath.acwr.toFixed(2) : "—"}
+                                      </span>
+                                    </div>
+                                    <div className="grid grid-cols-3 gap-2 text-xs">
+                                      <div>
+                                        <span className="text-[10px] text-slate-400 block">Aguda 7D</span>
+                                        <span className="font-bold text-white tabular-nums">{ath.acute} UA</span>
+                                      </div>
+                                      <div>
+                                        <span className="text-[10px] text-slate-400 block">Prontidão</span>
+                                        <span
+                                          className={`font-bold tabular-nums ${
+                                            ath.readinessDisplay === "—"
+                                              ? "text-slate-400"
+                                              : ath.isLowReadinessToday
+                                              ? "text-rose-400"
+                                              : "text-emerald-400"
+                                          }`}
+                                        >
+                                          {ath.readinessDisplay === "—" ? "Pendente" : ath.readinessDisplay}
+                                        </span>
+                                      </div>
+                                      <div>
+                                        <span className="text-[10px] text-slate-400 block">Sono</span>
+                                        <span className="font-bold text-slate-300 tabular-nums">{ath.sono}</span>
+                                      </div>
+                                    </div>
+                                    {ath.triageSummary.length > 0 && (
+                                      <p
+                                        className={`text-xs font-semibold ${
+                                          ath.hasSymptomPainToday || ath.isLowReadinessToday ? "text-rose-300" : "text-amber-300"
+                                        }`}
+                                      >
+                                        {ath.triageSummary.join(" · ")}
+                                      </p>
+                                    )}
+                                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/60" onClick={(e) => e.stopPropagation()}>
+                                      <a
+                                        href={reminderUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="flex-1 min-h-9 px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-black inline-flex items-center justify-center gap-1.5"
+                                      >
+                                        <MessageCircle className="w-3.5 h-3.5" />
+                                        Cobrar / Avisar
+                                      </a>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setSelectedId(ath.id);
+                                          setActiveTab("training");
+                                        }}
+                                        className="min-h-9 px-3 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-slate-200 text-xs font-bold inline-flex items-center gap-1.5"
+                                      >
+                                        <Dumbbell className="w-3.5 h-3.5" />
+                                        Treino
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
 
-                                  return (
-                                    <tr
-                                      key={ath.id}
-                                      onClick={() => {
-                                        setSelectedId(ath.id);
-                                        toast.success(`Carregando dashboard de ${ath.name}`, { id: "dash-sync" });
-                                      }}
-                                      className={`border-b border-slate-800/20 transition-all cursor-pointer ${
-                                        ath.isSelected
-                                          ? "bg-amber-500/[0.04] border-l-2 border-l-amber-500 hover:bg-amber-500/[0.06]"
-                                          : "border-l-2 border-l-transparent hover:bg-slate-800/30"
-                                      }`}
-                                    >
-                                      {/* Name / Profile */}
-                                      <td className="py-4 px-4">
-                                        <div className="flex items-center gap-3">
-                                          <div
-                                            className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-black select-none transition-transform duration-300 overflow-hidden shrink-0 border ${
-                                              ath.isSelected
-                                                ? "bg-gradient-to-br from-amber-500 to-yellow-600 text-slate-950 scale-105 border-amber-400"
-                                                : "bg-slate-800 text-slate-300 border-slate-700/60"
-                                            }`}
-                                          >
-                                            <img
-                                              src={ath.photoUrl || `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100"><defs><linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="%231e293b"/><stop offset="100%" stop-color="%230f172a"/></linearGradient></defs><rect width="100" height="100" rx="50" fill="url(%23g)" stroke="%2339ff14" stroke-width="2"/><path d="M50 22 a16 16 0 1 0 0.1 0 Z M22 82 c0-16 13-26 28-26 s28 10 28 26" fill="%2339ff14" opacity="0.85"/><text x="50" y="88" font-size="11" font-family="sans-serif" font-weight="900" fill="%2339ff14" text-anchor="middle">${initials}</text></svg>`}
-                                              alt={ath.name}
-                                              className="w-full h-full object-cover"
-                                              referrerPolicy="no-referrer"
-                                            />
-                                          </div>
-                                          <div>
-                                            <div className="flex items-center gap-1.5 flex-wrap">
-                                              <span className={ath.isSelected ? "text-xs font-black text-amber-450 block" : "text-xs font-black text-white hover:text-amber-550 block"}>
+                            {/* Desktop Triage Table (md+) */}
+                            <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-800/60 relative z-10 no-scrollbar">
+                              <table className="w-full text-left border-collapse min-w-[1020px]">
+                                <thead>
+                                  <tr className="border-b border-slate-800/80 bg-[#070b16]/80 text-[11px] font-black uppercase text-slate-400 tracking-wider">
+                                    <th className="py-3.5 px-4">Atleta</th>
+                                    <th className="py-3.5 px-3 text-center">Modalidade</th>
+                                    <th className="py-3.5 px-3 text-right">Aguda 7D (UA)</th>
+                                    <th className="py-3.5 px-3 text-right">Crônica 28D (UA)</th>
+                                    <th className="py-3.5 px-3 text-center">ACWR</th>
+                                    <th className="py-3.5 px-3 text-center">Zona</th>
+                                    <th className="py-3.5 px-3 text-center">Prontidão</th>
+                                    <th className="py-3.5 px-3 text-center">Sono</th>
+                                    <th className="py-3.5 px-3">Alertas & Ações do Dia</th>
+                                    <th className="py-3.5 px-4 text-right">Ação Rápida</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {featuredAthletesList.map((ath) => {
+                                    const initials = ath.name
+                                      .split(" ")
+                                      .map((n) => n[0])
+                                      .join("")
+                                      .substring(0, 2)
+                                      .toUpperCase();
+                                    const reminderMsg = buildTriageReminderMessage(ath);
+                                    const reminderUrl = `https://wa.me/?text=${encodeURIComponent(reminderMsg)}`;
+
+                                    return (
+                                      <tr
+                                        key={ath.id}
+                                        onClick={() => {
+                                          setSelectedId(ath.id);
+                                          toast.success(`Carregando dashboard de ${ath.name}`, { id: "dash-sync" });
+                                        }}
+                                        className={`border-b border-slate-800/30 transition-colors cursor-pointer ${
+                                          ath.isSelected
+                                            ? "bg-amber-500/[0.06] hover:bg-amber-500/[0.09]"
+                                            : "hover:bg-slate-800/35"
+                                        }`}
+                                      >
+                                        {/* Name / Profile */}
+                                        <td className="py-3 px-4">
+                                          <div className="flex items-center gap-3">
+                                            <div
+                                              className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-black select-none overflow-hidden shrink-0 border ${
+                                                ath.isSelected
+                                                  ? "border-amber-400 bg-amber-500 text-slate-950"
+                                                  : "bg-slate-800 text-slate-300 border-slate-700/60"
+                                              }`}
+                                            >
+                                              <img
+                                                src={ath.photoUrl || `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100"><defs><linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="%231e293b"/><stop offset="100%" stop-color="%230f172a"/></linearGradient></defs><rect width="100" height="100" rx="50" fill="url(%23g)" stroke="%2339ff14" stroke-width="2"/><path d="M50 22 a16 16 0 1 0 0.1 0 Z M22 82 c0-16 13-26 28-26 s28 10 28 26" fill="%2339ff14" opacity="0.85"/><text x="50" y="88" font-size="11" font-family="sans-serif" font-weight="900" fill="%2339ff14" text-anchor="middle">${initials}</text></svg>`}
+                                                alt={ath.name}
+                                                className="w-full h-full object-cover"
+                                                referrerPolicy="no-referrer"
+                                              />
+                                            </div>
+                                            <div className="min-w-0">
+                                              <span className="text-xs font-black text-white block truncate">
                                                 {ath.name}
+                                                {isBirthdayToday(ath.dob) ? " · 🎂" : ""}
                                               </span>
-                                              {isBirthdayToday(ath.dob) && (
-                                                <span className="inline-flex items-center gap-1 text-[8.5px] font-black text-amber-400 bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 rounded-full animate-pulse">
-                                                  🎂 Aniversariante Hoje
+                                              {ath.adherencePct !== null && (
+                                                <span className="text-[11px] text-slate-400 tabular-nums">
+                                                  Adesão 28d: {ath.adherencePct}%
                                                 </span>
                                               )}
                                             </div>
-                                            {ath.isSelected && (
-                                              <span className="text-[9px] font-bold text-amber-500 uppercase tracking-widest mt-0.5 block animate-pulse">
-                                                Ativo no Painel
-                                              </span>
-                                            )}
                                           </div>
-                                        </div>
-                                      </td>
+                                        </td>
 
-                                      {/* Esporte */}
-                                      <td className="py-4 px-4 text-xs font-semibold text-center text-slate-300">
-                                        {ath.esporte}
-                                      </td>
+                                        {/* Esporte */}
+                                        <td className="py-3 px-3 text-xs font-semibold text-center text-slate-300">
+                                          {ath.esporte}
+                                        </td>
 
-                                      {/* Carga Aguda */}
-                                      <td className="py-4 px-4 text-xs font-mono font-bold text-center text-white">
-                                        {typeof ath.acute === "number" && !isNaN(ath.acute) ? ath.acute.toLocaleString("pt-BR") : "0"}
-                                      </td>
+                                        {/* Carga Aguda */}
+                                        <td className="py-3 px-3 text-xs font-mono tabular-nums font-bold text-right text-white">
+                                          {typeof ath.acute === "number" && !isNaN(ath.acute) ? `${ath.acute.toLocaleString("pt-BR")} UA` : "0 UA"}
+                                        </td>
 
-                                      {/* Carga Crônica */}
-                                      <td className="py-4 px-4 text-xs font-mono font-bold text-center text-slate-400">
-                                        {typeof ath.chronic === "number" && !isNaN(ath.chronic) ? ath.chronic.toLocaleString("pt-BR") : "0"}
-                                      </td>
+                                        {/* Carga Crônica */}
+                                        <td className="py-3 px-3 text-xs font-mono tabular-nums font-bold text-right text-slate-400">
+                                          {typeof ath.chronic === "number" && !isNaN(ath.chronic) ? `${ath.chronic.toLocaleString("pt-BR")} UA` : "0 UA"}
+                                        </td>
 
-                                      {/* ACWR */}
-                                      <td className="py-4 px-4 text-xs font-mono font-black text-center">
-                                        <span
-                                          className={
-                                            ath.acwr === null ? "text-slate-400" : ath.acwr > 1.3
-                                              ? "text-red-400"
-                                              : ath.acwr !== null && ath.acwr < 0.85
-                                              ? "text-amber-450"
-                                              : "text-emerald-400"
-                                          }
-                                        >
-                                          {typeof ath.acwr === "number" && !isNaN(ath.acwr) ? ath.acwr.toFixed(2) : "—"}
-                                        </span>
-                                      </td>
-
-                                      {/* Status */}
-                                      <td className="py-4 px-4 text-center">
-                                        <span
-                                          className={`inline-block px-2.5 py-0.5 text-[9px] font-black uppercase rounded-full tracking-wider border ${ath.statusColor}`}
-                                        >
-                                          {ath.status}
-                                        </span>
-                                      </td>
-
-                                      {/* Readiness */}
-                                      <td className="py-4 px-4 text-xs font-mono font-black text-center">
-                                        {ath.readinessDisplay === "—" ? (
-                                          <span className="text-slate-600 font-normal" title="Prontidão não preenchida hoje">
-                                            —
+                                        {/* ACWR */}
+                                        <td className="py-3 px-3 text-xs font-mono tabular-nums font-black text-center">
+                                          <span
+                                            className={
+                                              ath.acwr === null
+                                                ? "text-slate-400"
+                                                : ath.acwr > 1.3
+                                                ? "text-rose-400"
+                                                : ath.acwr < 0.85
+                                                ? "text-amber-400"
+                                                : "text-emerald-400"
+                                            }
+                                          >
+                                            {typeof ath.acwr === "number" && !isNaN(ath.acwr) ? ath.acwr.toFixed(2) : "—"}
                                           </span>
-                                        ) : ath.isLowReadinessToday ? (
-                                          <span className="text-rose-400 font-extrabold bg-rose-500/10 px-2.5 py-1 rounded-lg border border-rose-500/30 shadow-[0_0_10px_rgba(244,63,94,0.15)]" title="Baixa prontidão registrada hoje (<50%)">
-                                            {ath.readinessDisplay}
-                                          </span>
-                                        ) : (
-                                          <span className="text-[#39FF14] font-black bg-emerald-500/10 px-2.5 py-1 rounded-lg border border-[#39FF14]/30 shadow-[0_0_12px_rgba(57,255,20,0.25)] drop-shadow-[0_0_8px_rgba(57,255,20,0.5)] inline-flex items-center gap-1">
-                                            <span className="w-1.5 h-1.5 rounded-full bg-[#39FF14] animate-pulse shadow-[0_0_6px_#39FF14]" />
-                                            {ath.readinessDisplay}
-                                          </span>
-                                        )}
-                                      </td>
+                                        </td>
 
-                                      {/* Sono */}
-                                      <td className="py-4 px-4 text-xs font-semibold text-center text-slate-300">
-                                        {ath.sono}
-                                      </td>
+                                        {/* Status */}
+                                        <td className="py-3 px-3 text-center">
+                                          <span className="text-[11px] font-bold text-slate-300 whitespace-nowrap">
+                                            {ath.status}
+                                          </span>
+                                        </td>
 
-                                      {/* Observações */}
-                                      <td className="py-4 px-4 text-xs text-slate-400 max-w-[200px] truncate">
-                                        {ath.obs}
-                                      </td>
-                                    </tr>
-                                  );
-                                })}
-                              </tbody>
-                            </table>
-                          </div>
+                                        {/* Readiness */}
+                                        <td className="py-3 px-3 text-xs font-mono tabular-nums font-black text-center">
+                                          {ath.readinessDisplay === "—" ? (
+                                            <span className="text-slate-500 font-normal" title="Prontidão não preenchida hoje">
+                                              Pendente
+                                            </span>
+                                          ) : ath.isLowReadinessToday ? (
+                                            <span className="text-rose-400 font-extrabold">
+                                              {ath.readinessDisplay} · Baixa
+                                            </span>
+                                          ) : (
+                                            <span className="text-emerald-400 font-black">
+                                              {ath.readinessDisplay}
+                                            </span>
+                                          )}
+                                        </td>
+
+                                        {/* Sono */}
+                                        <td className="py-3 px-3 text-xs font-semibold tabular-nums text-center text-slate-300">
+                                          {ath.sono}
+                                        </td>
+
+                                        {/* Alertas & Ações do Dia */}
+                                        <td className="py-3 px-3 text-xs max-w-[240px]">
+                                          {ath.triageSummary.length > 0 ? (
+                                            <p
+                                              className={`truncate font-semibold ${
+                                                ath.hasSymptomPainToday || ath.isLowReadinessToday
+                                                  ? "text-rose-300"
+                                                  : "text-amber-300"
+                                              }`}
+                                              title={ath.triageSummary.join(" · ")}
+                                            >
+                                              {ath.triageSummary.join(" · ")}
+                                            </p>
+                                          ) : (
+                                            <span className="text-slate-400 truncate block">{ath.obs}</span>
+                                          )}
+                                        </td>
+
+                                        {/* Quick 1-click Actions */}
+                                        <td className="py-3 px-4 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                                          <div className="inline-flex items-center gap-1.5">
+                                            <a
+                                              href={reminderUrl}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              title={`Enviar lembrete no WhatsApp para ${ath.name}`}
+                                              className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-[11px] font-black inline-flex items-center gap-1 transition-colors"
+                                            >
+                                              <MessageCircle className="w-3.5 h-3.5" />
+                                              <span>WhatsApp</span>
+                                            </a>
+                                            <button
+                                              type="button"
+                                              title={`Abrir treinos de ${ath.name}`}
+                                              onClick={() => {
+                                                setSelectedId(ath.id);
+                                                setActiveTab("training");
+                                              }}
+                                              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-bold inline-flex items-center gap-1 transition-colors"
+                                            >
+                                              <Dumbbell className="w-3.5 h-3.5" />
+                                              <span>Treino</span>
+                                            </button>
+                                          </div>
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          </>
                         )}
                       </div>
                     </>
@@ -3132,6 +3244,7 @@ const EliteHubApp: FC<{
                         </div>
                       </div>
 
+                      {!(activeTab === "dash" && dashboardSubTab === "pro") && (
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mt-2">
                         {/* 1. Today's Active Session Card */}
                         {(() => {
@@ -3176,14 +3289,14 @@ const EliteHubApp: FC<{
                                 className="flex items-center gap-5 bg-gradient-to-br from-[#064e3b]/30 to-[#022c22]/10 border border-emerald-500/30 p-6 rounded-[2rem] shadow-2xl transition-all cursor-pointer group hover:scale-[1.01]"
                               >
                                 <div className="w-14 h-14 bg-emerald-500/25 rounded-2xl flex items-center justify-center border border-emerald-500/40 shrink-0 group-hover:scale-105 transition-transform">
-                                  <svg className="w-7 h-7 text-emerald-400 animate-bounce" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
+                                  <svg className="w-7 h-7 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
                                     <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
                                   </svg>
                                 </div>
                                 <div className="flex flex-col min-w-0 flex-grow">
                                   <span className="text-[10px] font-black tracking-widest text-emerald-400 uppercase">Sessão Concluída</span>
                                   <span className="text-lg font-black text-white uppercase italic tracking-tight leading-none mt-1">
-                                    HOJE ESTÁ PAGO! 🎉
+                                    HOJE ESTÁ PAGO!
                                   </span>
                                   <span className="text-xs font-bold text-slate-400 mt-1.5 uppercase break-words leading-tight">
                                     {completedWorkoutToday.name}
@@ -3263,12 +3376,11 @@ const EliteHubApp: FC<{
                                     {hasWellnessToday ? `${theme.label} (${todayReadiness}%)` : "CHECK-IN DE HOJE PENDENTE"}
                                   </span>
 
-                                  {/* Orientação ao Treinador */}
                                   <div className={`mt-3 p-3 rounded-xl border ${theme.insightBoxClasses} text-left`}>
                                     <div className={`flex items-center gap-1.5 mb-1 pb-1 ${theme.dividerColor}`}>
                                       <ShieldAlert className={`w-3.5 h-3.5 ${theme.insightTitleClasses} shrink-0`} />
                                       <span className={`text-[9px] font-black uppercase tracking-wider ${theme.insightTitleClasses}`}>
-                                        Orientação ao Treinador
+                                        Foco do Dia
                                       </span>
                                     </div>
                                     <p className={`text-[10.5px] leading-relaxed font-medium ${theme.insightTextClasses}`}>
@@ -3291,102 +3403,105 @@ const EliteHubApp: FC<{
                           );
                         })()}
                       </div>
+                      )}
                     </div>
                   ) : (
-                    <div className="lb-coach-athlete-overview grid grid-cols-1 lg:grid-cols-4 gap-6 md:gap-8">
+                    <div className="lb-coach-athlete-overview grid grid-cols-1 lg:grid-cols-4 gap-5">
                       <Card className={`lb-coach-profile ${activeTab === "training" ? "lg:col-span-3" : "lg:col-span-4"} premium-card p-1`}>
-                        <div className="lb-coach-profile-frame grid grid-cols-1 md:grid-cols-12 items-stretch overflow-hidden rounded-[2.4rem] min-h-[450px]">
-                          <div className="flex flex-col p-6 sm:p-8 md:p-10 md:col-span-12 lg:col-span-12 xl:col-span-12 flex-grow">
-                            <div className="flex flex-col md:flex-row items-start md:items-center gap-6 mb-8">
-                              <button
-                                type="button"
-                                onClick={() => setModalState({ type: "profile-photo-options", editingData: selected })}
-                                className="relative w-16 h-16 md:w-24 md:h-24 bg-slate-800 rounded-2xl md:rounded-3xl flex items-center justify-center text-brand-primary border border-slate-700 hover:border-brand-primary shadow-2xl shrink-0 overflow-hidden group cursor-pointer transition-all"
-                                title="Clique para Opções do Perfil e Foto"
-                              >
-                                {selected.photoUrl ? (
-                                  <img src={selected.photoUrl} alt={selected.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-                                ) : (
-                                  <img
-                                    src={`data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100"><defs><linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="%231e293b"/><stop offset="100%" stop-color="%230f172a"/></linearGradient></defs><rect width="100" height="100" rx="20" fill="url(%23g)" stroke="%2339ff14" stroke-width="2"/><path d="M50 22 a16 16 0 1 0 0.1 0 Z M22 82 c0-16 13-26 28-26 s28 10 28 26" fill="%2339ff14" opacity="0.85"/></svg>`}
-                                    alt={selected.name}
-                                    className="w-full h-full object-cover"
-                                    referrerPolicy="no-referrer"
-                                  />
-                                )}
-                                <div className="absolute inset-0 bg-slate-950/75 opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center gap-1 transition-opacity">
-                                  <Camera className="w-5 h-5 md:w-6 md:h-6 text-brand-primary" />
-                                  <span className="text-[8px] font-black text-white uppercase tracking-wider hidden md:block">Editar Foto</span>
-                                </div>
-                              </button>
-                              <div className="flex-grow min-w-0 w-full">
-                                <div className="flex flex-col md:flex-row md:items-center gap-3 mb-4">
-                                  <h2 className="text-2xl sm:text-3xl md:text-5xl font-black tracking-tight uppercase text-white leading-tight break-words pr-2 sm:pr-4">
+                        <div className="lb-coach-profile-frame grid grid-cols-1 md:grid-cols-12 items-stretch overflow-hidden rounded-[2rem]">
+                          <div className="flex flex-col p-5 sm:p-6 md:col-span-12 flex-grow gap-4">
+                            <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+                              <div className="flex items-center gap-4 min-w-0">
+                                <button
+                                  type="button"
+                                  onClick={() => setModalState({ type: "profile-photo-options", editingData: selected })}
+                                  className="relative w-14 h-14 md:w-16 md:h-16 bg-slate-800 rounded-2xl flex items-center justify-center text-brand-primary border border-slate-700 hover:border-brand-primary shadow-xl shrink-0 overflow-hidden group cursor-pointer transition-all"
+                                  title="Clique para Opções do Perfil e Foto"
+                                >
+                                  {selected.photoUrl ? (
+                                    <img src={selected.photoUrl} alt={selected.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                                  ) : (
+                                    <img
+                                      src={`data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100"><defs><linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="%231e293b"/><stop offset="100%" stop-color="%230f172a"/></linearGradient></defs><rect width="100" height="100" rx="20" fill="url(%23g)" stroke="%2339ff14" stroke-width="2"/><path d="M50 22 a16 16 0 1 0 0.1 0 Z M22 82 c0-16 13-26 28-26 s28 10 28 26" fill="%2339ff14" opacity="0.85"/></svg>`}
+                                      alt={selected.name}
+                                      className="w-full h-full object-cover"
+                                      referrerPolicy="no-referrer"
+                                    />
+                                  )}
+                                  <div className="absolute inset-0 bg-slate-950/75 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
+                                    <Camera className="w-5 h-5 text-brand-primary" />
+                                  </div>
+                                </button>
+                                <div className="min-w-0">
+                                  <h2 className="text-xl sm:text-2xl md:text-3xl font-black tracking-tight uppercase text-white leading-tight break-words">
                                     {selected.name}
                                   </h2>
-                                  {user.role === "coach" && (
-                                    <div className="flex items-center gap-2 shrink-0 mt-2 md:mt-0">
-                                      <button
-                                        onClick={() =>
-                                          setModalState({
-                                            type: "profile-photo-options",
-                                            editingData: selected,
-                                          })
-                                        }
-                                        className="flex items-center gap-2 px-3.5 py-2.5 bg-slate-800 hover:bg-brand-primary text-slate-300 hover:text-slate-950 rounded-xl font-black text-xs uppercase tracking-wider transition-all shadow-xl border border-slate-700 cursor-pointer group"
-                                        title="Opções de Editar Perfil e Foto"
-                                      >
-                                        <Pencil className="w-4 h-4 text-brand-primary group-hover:text-slate-950" />
-                                        <span>Editar Perfil</span>
-                                      </button>
-                                      <button
-                                        onClick={() => {
-                                          if (
-                                            window.confirm(
-                                              `AVISO CRÍTICO: Deseja realmente excluir o atleta ${selected.name} e TODO o seu histórico? Esta ação é irreversível.`,
-                                            )
-                                          ) {
-                                            deleteAthlete(selected.id);
-                                            setSelectedId(null);
-                                          }
-                                        }}
-                                        className="p-2.5 sm:p-3 bg-red-500/10 rounded-xl text-red-500 hover:bg-red-500 hover:text-white transition-all shadow-xl"
-                                        title="Excluir Atleta"
-                                      >
-                                        <Trash2 className="w-4 h-4 sm:w-5 sm:h-5" />
-                                      </button>
-                                    </div>
-                                  )}
-                                </div>
-                                <div className="flex flex-wrap gap-1.5 sm:gap-2 items-center">
-                                  <span className="text-brand-primary font-black uppercase text-[9px] sm:text-[10px] tracking-widest bg-brand-primary/10 px-3 sm:px-4 py-1 sm:py-1.5 rounded-full border border-brand-primary/20 neon-text-glow">
-                                    Elite Athlete
-                                  </span>
-                                  <span className="text-slate-400 font-bold uppercase text-[9px] sm:text-[10px] tracking-widest">
-                                    {calculateAge(selected.dob)} ANOS
-                                  </span>
-                                  <div className="w-1 h-1 bg-slate-700 rounded-full hidden sm:block" />
-                                  <span className="text-slate-400 font-bold uppercase text-[9px] sm:text-[10px] tracking-widest">
-                                    {selected.modality || "SEM MODALIDADE"}
-                                  </span>
+                                  <p className="text-xs font-bold text-slate-400 mt-1">
+                                    {calculateAge(selected.dob)} anos · {selected.modality || "Modalidade não informada"} ·{" "}
+                                    <span className="lb-athlete-level text-brand-primary">
+                                      {formatCompetitiveLevel(selected.competitiveLevel, selected.modality) || "Nível Profissional"}
+                                    </span>
+                                  </p>
                                 </div>
                               </div>
+
+                              {user.role === "coach" && (
+                                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                  <Link
+                                    to={`/configuracoes/acessos?athlete=${selected.id}`}
+                                    className="flex items-center gap-1.5 px-3 py-2 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 rounded-xl font-black text-xs transition-all border border-emerald-500/35 whitespace-nowrap shrink-0"
+                                    title="Gerar link de convite e acesso do aluno"
+                                  >
+                                    <Share2 className="w-3.5 h-3.5" />
+                                    <span>Acesso / Convite</span>
+                                  </Link>
+                                  <button
+                                    onClick={() =>
+                                      setModalState({
+                                        type: "profile-photo-options",
+                                        editingData: selected,
+                                      })
+                                    }
+                                    className="flex items-center gap-2 px-3.5 py-2 bg-slate-800 hover:bg-brand-primary text-slate-200 hover:text-slate-950 rounded-xl font-black text-xs transition-all border border-slate-700 cursor-pointer group whitespace-nowrap shrink-0"
+                                    title="Opções de Editar Perfil e Foto"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5 text-brand-primary group-hover:text-slate-950" />
+                                    <span>Editar Perfil</span>
+                                  </button>
+                                  <button
+                                    onClick={() => {
+                                      if (
+                                        window.confirm(
+                                          `AVISO CRÍTICO: Deseja realmente excluir o atleta ${selected.name} e TODO o seu histórico? Esta ação é irreversível.`,
+                                        )
+                                      ) {
+                                        deleteAthlete(selected.id);
+                                        setSelectedId(null);
+                                      }
+                                    }}
+                                    className="p-2.5 bg-red-500/10 rounded-xl text-red-500 hover:bg-red-500 hover:text-white transition-all"
+                                    title="Excluir Atleta"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </div>
+                              )}
                             </div>
 
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
-                              <div className="bg-slate-950/40 border border-slate-800/50 p-5 sm:p-6 rounded-2xl sm:rounded-3xl">
-                                <span className="text-[9px] sm:text-[10px] font-black text-slate-500 uppercase tracking-widest block mb-1">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-slate-800/60">
+                              <div className="min-w-0">
+                                <span className="text-[11px] font-bold text-slate-400 block">
                                   Missão / Objetivo
                                 </span>
-                                <span className="text-base sm:text-lg font-black text-white uppercase italic tracking-tight leading-tight">
+                                <span className="text-sm font-black text-white leading-snug break-words">
                                   {selected.goal || "Performance Máxima"}
                                 </span>
                               </div>
-                              <div className="bg-slate-950/40 border border-slate-800/50 p-5 sm:p-6 rounded-2xl sm:rounded-3xl">
-                                <span className="text-[9px] sm:text-[10px] font-black text-slate-500 uppercase tracking-widest block mb-1">
-                                  Nível do atleta
+                              <div className="min-w-0">
+                                <span className="text-[11px] font-bold text-slate-400 block">
+                                  Nível competitivo
                                 </span>
-                                <span className="lb-athlete-level text-base sm:text-lg font-black uppercase italic tracking-tight leading-tight">
+                                <span className="lb-athlete-level text-sm font-black leading-snug">
                                   {formatCompetitiveLevel(selected.competitiveLevel, selected.modality) ||
                                     "Nível Profissional"}
                                 </span>
@@ -3516,6 +3631,7 @@ const EliteHubApp: FC<{
                         onSelectAthleteId={setSelectedId}
                         dashboardSubTab={dashboardSubTab}
                         setDashboardSubTab={setDashboardSubTab}
+                        onEditGoal={user.role === "coach" ? () => setModalState({ type: "edit-athlete", editingData: selected }) : undefined}
                       />
                     )}
 
@@ -4295,9 +4411,17 @@ const EliteHubApp: FC<{
               <div className="fixed inset-0 z-[1100] flex items-start justify-center bg-slate-950/85 backdrop-blur-md overflow-y-auto pt-4 sm:pt-6 pb-24 sm:pb-16 px-3 sm:px-4">
                 <AthleteForm
                   onCancel={() => setModalState({ type: null })}
-                  onSave={(d) => {
-                    addAthlete(d);
-                    setModalState({ type: null });
+                  onSave={async (d) => {
+                    const createdId = await addAthlete(d);
+                    if (createdId) {
+                      setSelectedId(createdId);
+                      setModalState({
+                        type: "athlete-invite-prompt",
+                        editingData: { id: createdId, name: d.name || "Novo Atleta" },
+                      });
+                    } else {
+                      setModalState({ type: null });
+                    }
                   }}
                 />
               </div>
@@ -4358,7 +4482,10 @@ const EliteHubApp: FC<{
                         editingData: updated,
                       });
                     } else {
-                      setModalState({ type: null });
+                      setModalState({
+                        type: "post-workout-feedback",
+                        editingData: updated,
+                      });
                     }
                     return true;
                   }}
@@ -5127,6 +5254,73 @@ const EliteHubApp: FC<{
               /></AiOnly>
             )}
 
+            {/* Post-Workout PSE Feedback Modal */}
+            {modalState.type === "post-workout-feedback" && modalState.editingData && selected && (
+              <PostWorkoutFeedbackModal
+                athlete={selected}
+                completedWorkout={modalState.editingData}
+                today={getLocalDateString()}
+                onShareWorkout={() =>
+                  setModalState({
+                    type: "strava-share",
+                    editingData: modalState.editingData,
+                  })
+                }
+                onClose={() => setModalState({ type: null })}
+              />
+            )}
+
+            {/* New Athlete Onboarding & Invite Prompt */}
+            {modalState.type === "athlete-invite-prompt" && modalState.editingData && (
+              <div
+                className="fixed inset-0 z-[1500] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Convite de acesso para novo atleta"
+              >
+                <div className="bg-slate-900 border border-emerald-500/40 rounded-3xl max-w-md w-full p-6 space-y-5 shadow-2xl">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="text-[11px] font-black uppercase tracking-widest text-emerald-400">
+                        Atleta Cadastrado
+                      </p>
+                      <h3 className="text-lg font-black text-white mt-1">
+                        Convidar {modalState.editingData.name} agora?
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setModalState({ type: null })}
+                      aria-label="Fechar"
+                      className="p-2 rounded-xl bg-slate-800 text-slate-300 hover:text-white"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    Gere o link de convite individual para que o atleta defina a senha e acesse o aplicativo no celular com 1 clique.
+                  </p>
+                  <div className="flex flex-wrap gap-2.5">
+                    <Link
+                      to={`/configuracoes/acessos?athlete=${modalState.editingData.id}`}
+                      onClick={() => setModalState({ type: null })}
+                      className="flex-1 min-h-11 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs px-4 py-2.5 inline-flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <Share2 className="w-4 h-4" />
+                      Gerar Link de Acesso
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => setModalState({ type: null })}
+                      className="min-h-11 rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs px-4 py-2.5"
+                    >
+                      Fazer depois
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Strava-like Workout Share Modal */}
             {modalState.type === "strava-share" && modalState.editingData && selected && (
               <WorkoutStravaShareModal
@@ -5301,6 +5495,7 @@ const DashboardView: FC<{
   onSelectAthleteId?: (id: string) => void;
   dashboardSubTab?: "pro" | "classic" | "elite-monitoring" | "decision-matrix" | "nutrition";
   setDashboardSubTab?: (tab: "pro" | "classic" | "elite-monitoring" | "decision-matrix" | "nutrition") => void;
+  onEditGoal?: () => void;
 }> = ({
   athlete,
   onDeleteWellness,
@@ -5317,6 +5512,7 @@ const DashboardView: FC<{
   onSelectAthleteId,
   dashboardSubTab: propDashboardSubTab,
   setDashboardSubTab: propSetDashboardSubTab,
+  onEditGoal,
 }) => {
   const [localSubTab, setLocalSubTab] = useState<"pro" | "classic" | "elite-monitoring" | "decision-matrix" | "nutrition">("pro");
   const dashboardSubTab = propDashboardSubTab || localSubTab;
@@ -5680,72 +5876,57 @@ const DashboardView: FC<{
             onAddWellness={onAddWellness} onEditWellness={onEditWellness} onStartWorkout={onStartWorkout} onOpenWorkouts={onOpenWorkouts}
             onOpenReadiness={() => setDashboardSubTab('classic')}
             onOpenLoad={() => setDashboardSubTab('elite-monitoring')}
+            onEditGoal={onEditGoal}
             lbx={(() => {
-            const hasVo2 = !!latestVo2;
-            const lbxWeight = latestWeightValue || 82.5;
-            const lbxCmj = latestCmj?.height || 0;
-            const lbxVo2 = latestVo2?.vo2max;
-
-            const imtpMetrics = latestImtp
-              ? resolveImtpEntryMetrics(latestImtp, athlete.assessments, athlete.weight)
-              : null;
-
-            let lbxForceKgf = 0;
-            let lbxRelForce = 0;
-            let hasForceData = false;
-            if (imtpMetrics && (imtpMetrics.peakForceKgf !== null || imtpMetrics.relativeForce !== null)) {
-              lbxForceKgf = imtpMetrics.peakForceKgf ?? 0;
-              lbxRelForce = imtpMetrics.relativeForce ?? (lbxWeight > 0 && lbxForceKgf > 0 ? lbxForceKgf / lbxWeight : 0);
-              hasForceData = lbxForceKgf > 0 || lbxRelForce > 0;
-            } else if (latestIsometric?.halfSquatKgf) {
-              const rawForce = latestIsometric.halfSquatKgf;
-              const peakN = rawForce > 1000 ? rawForce : rawForce * 9.80665;
-              lbxForceKgf = peakN / 9.80665;
-              lbxRelForce = lbxWeight > 0 ? lbxForceKgf / lbxWeight : 0;
-              hasForceData = true;
-            }
-
-            const lbxCmjScore = lbxCmj > 0 ? Math.min(100, Math.max(20, (lbxCmj / 65) * 100)) : 0;
-            const lbxForceScore = lbxRelForce > 0 ? Math.min(100, Math.max(20, (lbxRelForce / 3.2) * 100)) : 0;
-
-            let lbxScore = 0;
-            if (lbxCmjScore > 0 || lbxForceScore > 0) {
-              if (hasVo2 && lbxVo2 !== undefined && lbxVo2 > 0) {
-                const lbxVo2Score = Math.min(100, Math.max(20, (lbxVo2 / 78) * 100));
-                lbxScore = Math.min(100, Math.max(0, Math.round((lbxCmjScore + lbxForceScore + lbxVo2Score) / 3)));
-              } else {
-                lbxScore = Math.min(100, Math.max(0, Math.round((lbxCmjScore + lbxForceScore) / 2)));
-              }
-            } else {
-              lbxScore = 0;
-            }
-
-            const imtpHasData = !!imtpMetrics && (imtpMetrics.peakForceKgf !== null || imtpMetrics.relativeForce !== null);
-            const forceDateLabel = imtpHasData
-              ? formatDate(latestImtp!.date)
-              : hasForceData && latestIsometric
-                ? formatDate(latestIsometric.date)
-                : null;
+            const calibrated = computeCalibratedLbx(athlete);
             const forceParts: string[] = [];
-            if (lbxForceKgf > 0) {
-              forceParts.push(`${lbxForceKgf.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kgf`);
+            if (calibrated.force?.peakForceKgf) {
+              forceParts.push(`${calibrated.force.peakForceKgf.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kgf`);
             }
-            if (lbxRelForce > 0) {
-              forceParts.push(`${lbxRelForce.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} kgf/kg`);
+            if (calibrated.force?.relativeForce) {
+              forceParts.push(`${calibrated.force.relativeForce.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} kgf/kg`);
             }
 
             return (
               <section data-tone="performance" className="lb-dashboard-card border rounded-[2rem] p-5 sm:p-6 min-w-0 shadow-xl">
                 <div className="flex flex-wrap justify-between items-center gap-3">
-                  <div><h3 className="text-sm font-black uppercase text-brand-primary">{role === 'athlete' ? 'Minha performance LB-X' : 'Performance LB-X'}</h3><p className="text-xs text-slate-400 mt-1">Índice atual de performance</p></div>
-                  <p className="text-4xl font-black text-white tabular-nums">{lbxScore > 0 ? lbxScore : '—'}<span className="text-sm text-slate-400 ml-1">/100</span></p>
+                  <div>
+                    <h3 className="text-sm font-black uppercase text-brand-primary">
+                      {role === 'athlete' ? 'Minha performance LB-X' : 'Performance LB-X'}
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-1">
+                      {calibrated.tierLabel} · Calibrado ({calibrated.categoryLabel})
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-4xl font-black text-white tabular-nums">
+                      {calibrated.score > 0 ? calibrated.score : '—'}
+                      <span className="text-sm text-slate-400 ml-1">/100</span>
+                    </p>
+                    {calibrated.baselineDelta !== null && (
+                      <p className="text-xs font-bold text-brand-primary tabular-nums mt-0.5">
+                        {calibrated.baselineDelta > 0 ? `+${calibrated.baselineDelta}` : calibrated.baselineDelta} pts vs. 1ª avaliação
+                      </p>
+                    )}
+                  </div>
                 </div>
-                <details className="mt-4 pt-3 border-t border-slate-800"><summary className="text-xs font-black text-brand-primary cursor-pointer py-2">{role === 'athlete' ? 'Entender meu resultado' : 'Ver composição e datas'}</summary>
-                  <p className="text-xs text-slate-400 mt-3">Índice composto por salto CMJ, força relativa e VO₂máx quando avaliado. Os resultados de cada capacidade estão no bloco de avaliações abaixo.</p>
+                <details className="mt-4 pt-3 border-t border-slate-800">
+                  <summary className="text-xs font-black text-brand-primary cursor-pointer py-2">
+                    {role === 'athlete' ? 'Entender meu resultado' : 'Ver composição e metas da categoria'}
+                  </summary>
+                  <p className="text-xs text-slate-400 mt-3">
+                    Índice calibrado para {calibrated.categoryLabel}, combinando salto CMJ, força relativa e VO₂máx quando avaliados.
+                  </p>
                   <ul className="text-xs text-slate-400 mt-3 space-y-2 tabular-nums">
-                    <li>CMJ: {latestCmj ? `${latestCmj.height.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} cm (${formatDate(latestCmj.date)})` : 'Sem avaliação'}</li>
-                    <li>Força ({imtpHasData ? 'IMTP' : 'Isométrica'}): {forceDateLabel ? `${forceParts.join(' · ')} (${forceDateLabel})` : 'Sem avaliação'}</li>
-                    <li>VO₂máx: {latestVo2 ? `${latestVo2.vo2max.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} ml/kg/min (${formatDate(latestVo2.date)})` : 'Não avaliado'}</li>
+                    <li>
+                      CMJ: {calibrated.cmj ? `${calibrated.cmj.value.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} cm (${formatDate(calibrated.cmj.date)}) · Meta ref. ${calibrated.cmj.target} cm` : 'Sem avaliação'}
+                    </li>
+                    <li>
+                      Força ({calibrated.force?.source || 'IMTP'}): {calibrated.force ? `${forceParts.join(' · ')} (${formatDate(calibrated.force.date)}) · Meta ref. ${calibrated.force.targetRelative.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} kgf/kg` : 'Sem avaliação'}
+                    </li>
+                    <li>
+                      VO₂máx: {calibrated.vo2max ? `${calibrated.vo2max.value.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} ml/kg/min (${formatDate(calibrated.vo2max.date)}) · Meta ref. ${calibrated.vo2max.target}` : 'Não avaliado'}
+                    </li>
                   </ul>
                 </details>
               </section>
@@ -5785,7 +5966,10 @@ const DashboardView: FC<{
               : undefined;
             const hasWellnessToday = !!todayWellness;
             const latestWellness = Array.isArray(athlete.wellness) && athlete.wellness.length > 0 ? athlete.wellness[0] : undefined;
+            const activeWellness = todayWellness || latestWellness;
             const activeScore = todayWellness?.readinessScore ?? (latestWellness?.readinessScore ?? null);
+            const activeSorenessSummary = formatSorenessSummary(activeWellness);
+            const activeSorenessType = normalizeSorenessType(activeWellness?.sorenessType);
             const theme = getReadinessCardTheme(activeScore, !hasWellnessToday && !activeScore);
 
             return (
@@ -5834,6 +6018,16 @@ const DashboardView: FC<{
                           ? `Atenção: check-in de hoje ainda não preenchido. Exibindo último registro de ${latestWellness.date || "data anterior"}.`
                           : "Atenção: nenhum registro de prontidão encontrado. Realize o primeiro check-in."}
                       </p>
+                      {activeSorenessSummary && (
+                        <div className={`mt-2.5 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-[10px] font-black uppercase tracking-wide w-fit max-w-full ${
+                          activeSorenessType === "symptom"
+                            ? "bg-rose-500/15 border-rose-500/40 text-rose-200"
+                            : "bg-amber-500/15 border-amber-500/35 text-amber-200"
+                        }`}>
+                          <span>{activeSorenessType === "symptom" ? "⚠️" : "💪"}</span>
+                          <span className="truncate">Dor ({activeWellness?.soreness}/10): {activeSorenessSummary}</span>
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -5998,6 +6192,38 @@ const DashboardView: FC<{
                           🧠 <strong className="text-amber-400 uppercase not-italic font-black text-[9px]">Parecer da Psicologia Esportiva:</strong> "{w.psychologyNotes}"
                         </p>
                       )}
+                      {(() => {
+                        const sType = normalizeSorenessType(w.sorenessType);
+                        const sRegions = normalizeSorenessRegions(w.sorenessRegions);
+                        const hasSorenessDetails = (Number(w.soreness) || 0) > 0 && (sType || sRegions.length > 0 || w.sorenessNotes);
+                        if (!hasSorenessDetails) return null;
+                        return (
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                            {sType && (
+                              <span className={`px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider border ${
+                                sType === "symptom"
+                                  ? "bg-rose-500/20 text-rose-300 border-rose-500/40"
+                                  : "bg-amber-500/15 text-amber-300 border-amber-500/35"
+                              }`}>
+                                {sType === "symptom" ? "⚠️ Dor Sintoma" : "💪 Dor Tardia (DOMS)"}
+                              </span>
+                            )}
+                            {sRegions.map((region) => (
+                              <span
+                                key={region}
+                                className="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-[9px] font-bold text-slate-200"
+                              >
+                                {region}
+                              </span>
+                            ))}
+                            {w.sorenessNotes && (
+                              <span className="text-[10px] text-slate-400 italic">
+                                "{w.sorenessNotes}"
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                     <div className="flex items-center justify-between md:justify-end gap-3 shrink-0">
                       <div className="flex flex-wrap gap-2 text-[8px] font-bold text-slate-400 uppercase">
@@ -14218,6 +14444,121 @@ const AthleteForm: FC<{
                 type="text"
               />
             </div>
+
+            <div className="pt-4 border-t border-slate-800/70 space-y-3">
+              <p className="text-[11px] font-black uppercase text-slate-400 px-1">
+                Metas Numéricas do Ciclo (Opcional)
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="text-[10px] font-bold text-slate-400 block mb-1 px-1">
+                    CMJ Alvo (cm)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0"
+                    value={formData.performanceTargets?.cmjTargetCm ?? ""}
+                    onChange={(e) =>
+                      update({
+                        performanceTargets: {
+                          ...formData.performanceTargets,
+                          cmjTargetCm: e.target.value ? Number(e.target.value) : undefined,
+                        },
+                      })
+                    }
+                    placeholder="Ex.: 44"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-white font-bold outline-none focus:border-brand-primary"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold text-slate-400 block mb-1 px-1">
+                    IMTP Relativo (kgf/kg)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.05"
+                    min="0"
+                    value={formData.performanceTargets?.imtpRelTargetKgfKg ?? ""}
+                    onChange={(e) =>
+                      update({
+                        performanceTargets: {
+                          ...formData.performanceTargets,
+                          imtpRelTargetKgfKg: e.target.value ? Number(e.target.value) : undefined,
+                        },
+                      })
+                    }
+                    placeholder="Ex.: 2.6"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-white font-bold outline-none focus:border-brand-primary"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold text-slate-400 block mb-1 px-1">
+                    Adesão 28d (%)
+                  </label>
+                  <input
+                    type="number"
+                    min="10"
+                    max="100"
+                    value={formData.performanceTargets?.adherenceTargetPct ?? ""}
+                    onChange={(e) =>
+                      update({
+                        performanceTargets: {
+                          ...formData.performanceTargets,
+                          adherenceTargetPct: e.target.value ? Number(e.target.value) : undefined,
+                        },
+                      })
+                    }
+                    placeholder="Ex.: 85"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-white font-bold outline-none focus:border-brand-primary"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold text-slate-400 block mb-1 px-1">
+                    Assimetria Máx (%)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="1"
+                    max="50"
+                    value={formData.performanceTargets?.maxAsymmetryPct ?? ""}
+                    onChange={(e) =>
+                      update({
+                        performanceTargets: {
+                          ...formData.performanceTargets,
+                          maxAsymmetryPct: e.target.value ? Number(e.target.value) : undefined,
+                        },
+                      })
+                    }
+                    placeholder="Ex.: 10"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-white font-bold outline-none focus:border-brand-primary"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold text-slate-400 block mb-1 px-1">
+                    % Gordura Alvo
+                  </label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="3"
+                    max="60"
+                    value={formData.performanceTargets?.targetFatPct ?? ""}
+                    onChange={(e) =>
+                      update({
+                        performanceTargets: {
+                          ...formData.performanceTargets,
+                          targetFatPct: e.target.value ? Number(e.target.value) : undefined,
+                        },
+                      })
+                    }
+                    placeholder="Ex.: 14"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-white font-bold outline-none focus:border-brand-primary"
+                  />
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -15295,6 +15636,16 @@ const WellnessForm: FC<{
   const [emotionalReadiness, setEmotionalReadiness] = useState<number>(initialData?.emotionalReadiness ?? 0);
   const [psychologicalReadiness, setPsychologicalReadiness] = useState<number>(initialData?.psychologicalReadiness ?? 0);
   const [psychologyNotes, setPsychologyNotes] = useState<string>(initialData?.psychologyNotes || "");
+  const [sorenessType, setSorenessType] = useState<SorenessPainType | undefined>(() =>
+    normalizeSorenessType(initialData?.sorenessType),
+  );
+  const [sorenessSide, setSorenessSide] = useState<SorenessSide>("Bilateral");
+  const [sorenessRegions, setSorenessRegions] = useState<string[]>(() =>
+    normalizeSorenessRegions(initialData?.sorenessRegions),
+  );
+  const [sorenessNotes, setSorenessNotes] = useState<string>(
+    initialData?.sorenessNotes || "",
+  );
 
   const calculatedSleep = useMemo(() => {
     return calculateSleepHoursFromTimes(sleepStartTime, wakeUpTime);
@@ -15678,6 +16029,11 @@ const WellnessForm: FC<{
                   onClick={(e) => {
                     e.preventDefault();
                     setData((prev: any) => ({ ...prev, [m.key]: val }));
+                    if (m.key === "soreness" && val === 0) {
+                      setSorenessType(undefined);
+                      setSorenessRegions([]);
+                      setSorenessNotes("");
+                    }
                   }}
                   className={`h-11 sm:h-10 text-[10px] font-black rounded-xl transition-all border flex items-center justify-center ${getButtonColor(val, m.inverse, data[m.key as keyof typeof data] === val)}`}
                 >
@@ -15689,6 +16045,165 @@ const WellnessForm: FC<{
               <span>{m.inverse ? "EXCELENTE" : "CRÍTICO"}</span>
               <span>{m.inverse ? "CRÍTICO" : "EXCELENTE"}</span>
             </div>
+
+            {m.key === "soreness" && (Number(data.soreness) || 0) > 0 && (
+              <div className="mt-4 p-4 sm:p-5 rounded-3xl bg-slate-950/90 border border-slate-800 space-y-5 animate-in fade-in duration-200">
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <label className="text-[10px] font-black text-white uppercase tracking-widest">
+                      Tipo da Dor
+                    </label>
+                    <span className="text-[9px] font-bold text-slate-400 uppercase">
+                      Classifique para orientar a carga
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {(["doms", "symptom"] as SorenessPainType[]).map((typeKey) => {
+                      const meta = SORENESS_PAIN_TYPE_META[typeKey];
+                      const active = sorenessType === typeKey;
+                      const activeClasses =
+                        typeKey === "symptom"
+                          ? "bg-rose-500/20 border-rose-500 text-rose-200 shadow-[0_0_20px_rgba(244,63,94,0.2)]"
+                          : "bg-amber-500/20 border-amber-400 text-amber-200 shadow-[0_0_20px_rgba(245,158,11,0.2)]";
+                      return (
+                        <button
+                          key={typeKey}
+                          type="button"
+                          onClick={() => setSorenessType(active ? undefined : typeKey)}
+                          className={`p-3.5 rounded-2xl border text-left transition-all ${
+                            active
+                              ? activeClasses
+                              : "bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-black uppercase tracking-wide">
+                              {typeKey === "symptom" ? "⚠️ " : "💪 "}
+                              {meta.label}
+                            </span>
+                            {active && (
+                              <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-md bg-slate-950/70">
+                                Selecionado
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[10px] text-slate-400 font-medium mt-1 leading-snug">
+                            {meta.description}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-3 pt-3 border-t border-slate-800/80">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <label className="text-[10px] font-black text-white uppercase tracking-widest">
+                      Parte(s) do Corpo com Dor
+                    </label>
+                    <div className="inline-flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-xl p-1 w-fit">
+                      {SORENESS_SIDE_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => setSorenessSide(opt.value)}
+                          className={`px-2.5 py-1 rounded-lg text-[9px] font-black uppercase transition-all ${
+                            sorenessSide === opt.value
+                              ? "bg-[#39FF14] text-slate-950 shadow-sm"
+                              : "text-slate-400 hover:text-white"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {sorenessRegions.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 p-2.5 rounded-2xl bg-slate-900/90 border border-slate-800">
+                      {sorenessRegions.map((item) => (
+                        <button
+                          key={item}
+                          type="button"
+                          onClick={() =>
+                            setSorenessRegions((prev) => prev.filter((r) => r !== item))
+                          }
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-black border transition-all ${
+                            sorenessType === "symptom"
+                              ? "bg-rose-500/20 border-rose-500/40 text-rose-200 hover:bg-rose-500/30"
+                              : "bg-emerald-500/15 border-emerald-500/35 text-emerald-200 hover:bg-emerald-500/25"
+                          }`}
+                        >
+                          <span>{item}</span>
+                          <span className="text-xs leading-none opacity-80">×</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {(["Inferiores", "Tronco", "Superiores"] as const).map((group) => {
+                    const groupItems = SORENESS_BODY_REGIONS.filter(
+                      (reg) => reg.category === group,
+                    );
+                    return (
+                      <div key={group} className="space-y-1.5">
+                        <span className="text-[9px] font-black text-slate-500 uppercase tracking-widest block px-0.5">
+                          {group}
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {groupItems.map((reg) => {
+                            const formatted = formatSorenessRegionLabel(reg, sorenessSide);
+                            const isSelected = sorenessRegions.includes(formatted);
+                            const hasAnySide = sorenessRegions.some((r) =>
+                              r === reg.label || r.startsWith(`${reg.label} (`),
+                            );
+                            return (
+                              <button
+                                key={reg.id}
+                                type="button"
+                                onClick={() => {
+                                  setSorenessRegions((prev) =>
+                                    prev.includes(formatted)
+                                      ? prev.filter((r) => r !== formatted)
+                                      : [...prev, formatted],
+                                  );
+                                }}
+                                className={`px-2.5 py-1.5 rounded-xl text-[10px] font-bold border transition-all ${
+                                  isSelected
+                                    ? sorenessType === "symptom"
+                                      ? "bg-rose-500/25 border-rose-400 text-white"
+                                      : "bg-[#39FF14]/20 border-[#39FF14]/60 text-[#39FF14]"
+                                    : hasAnySide
+                                    ? "bg-slate-800 border-slate-600 text-slate-200"
+                                    : "bg-slate-900 border-slate-800 text-slate-400 hover:border-slate-600 hover:text-white"
+                                }`}
+                              >
+                                {reg.label}
+                                {reg.lateral ? ` (${SORENESS_SIDE_OPTIONS.find((s) => s.value === sorenessSide)?.short})` : ""}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="space-y-1.5 pt-2 border-t border-slate-800/80">
+                  <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest block">
+                    Observação da Dor (Opcional)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={500}
+                    value={sorenessNotes}
+                    onChange={(e) => setSorenessNotes(e.target.value)}
+                    placeholder="Ex: pontada ao acelerar, rigidez matinal pós-jogo..."
+                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white font-medium outline-none focus:border-brand-primary transition-all"
+                  />
+                </div>
+              </div>
+            )}
           </div>
         ))}
 
@@ -15863,6 +16378,8 @@ const WellnessForm: FC<{
           onClick={() => {
             const rawSleep = typeof data.sleep === 'number' && !isNaN(data.sleep) ? data.sleep : safeParseFloat(data.sleep) || 8;
             const sleepHoursFormatted = data.sleepHoursFormatted || formatSleepHours(rawSleep);
+            const hasPain = (Number(data.soreness) || 0) > 0;
+            const cleanedNotes = sorenessNotes.trim();
             onSave({
               ...data,
               sleep: rawSleep,
@@ -15874,6 +16391,9 @@ const WellnessForm: FC<{
               emotionalReadiness,
               psychologicalReadiness,
               psychologyNotes,
+              sorenessType: hasPain ? sorenessType : undefined,
+              sorenessRegions: hasPain ? sorenessRegions : [],
+              sorenessNotes: hasPain && cleanedNotes ? cleanedNotes : undefined,
               date
             });
           }}

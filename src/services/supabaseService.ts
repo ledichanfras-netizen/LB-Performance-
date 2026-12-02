@@ -34,6 +34,7 @@ const parseBackupAthleteFields = (a: any) => {
   let imtpBackup = [];
   let posturalBackup = [];
   let matches = [];
+  let performanceTargets = undefined;
   let photoUrl = a.photo_url || a.photoUrl || undefined;
 
   if (a.injury_history && typeof a.injury_history === 'string' && a.injury_history.trim().startsWith('{')) {
@@ -76,6 +77,9 @@ const parseBackupAthleteFields = (a: any) => {
         if (parsed.hasOwnProperty('matches') && Array.isArray(parsed.matches)) {
           matches = parsed.matches;
         }
+        if (parsed.performanceTargets && typeof parsed.performanceTargets === 'object') {
+          performanceTargets = parsed.performanceTargets;
+        }
         if (parsed.photoUrl) {
           photoUrl = parsed.photoUrl;
         }
@@ -92,7 +96,7 @@ const parseBackupAthleteFields = (a: any) => {
     courtDays = [2, 4];
   }
 
-  return { injuryHistory, injuries, medicalExams, trainingDays, academyDays, courtDays, periodizationStart, periodizationEnd, dropJumpBackup, imtpBackup, posturalBackup, matches, photoUrl };
+  return { injuryHistory, injuries, medicalExams, trainingDays, academyDays, courtDays, periodizationStart, periodizationEnd, dropJumpBackup, imtpBackup, posturalBackup, matches, performanceTargets, photoUrl };
 };
 
 const serializeBackupAthleteFields = (athlete: any) => {
@@ -112,7 +116,8 @@ const serializeBackupAthleteFields = (athlete: any) => {
     dropJumpBackup: dropJump,
     imtpBackup: imtp,
     posturalBackup: postural,
-    matches: athlete.matches || []
+    matches: athlete.matches || [],
+    ...(athlete.performanceTargets ? { performanceTargets: athlete.performanceTargets } : {})
     // Intentionally omit duplicating base64 photoUrl here to save database storage and bandwidth
   });
 };
@@ -407,6 +412,7 @@ export const supabaseService = {
           injuries: parsedFields.injuries,
           medicalExams: parsedFields.medicalExams || [],
           matches: parsedFields.matches || [],
+          ...(parsedFields.performanceTargets ? { performanceTargets: parsedFields.performanceTargets } : {}),
           wellness: (a.wellness || []).map((w: any) => {
             const exactSleep = w.calculated_sleep_hours !== undefined && w.calculated_sleep_hours !== null 
               ? Number(w.calculated_sleep_hours) 

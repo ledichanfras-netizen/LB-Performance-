@@ -356,6 +356,7 @@ const parseBackupAthleteFields = (a: any) => {
   let imtpBackup = [];
   let posturalBackup = [];
   let matches = [];
+  let performanceTargets = undefined;
   let photoUrl = a.photo_url || a.photoUrl || undefined;
 
   if (a.injury_history && typeof a.injury_history === 'string' && a.injury_history.trim().startsWith('{')) {
@@ -395,6 +396,9 @@ const parseBackupAthleteFields = (a: any) => {
         if (parsed.hasOwnProperty('matches') && Array.isArray(parsed.matches)) {
           matches = parsed.matches;
         }
+        if (parsed.performanceTargets && typeof parsed.performanceTargets === 'object') {
+          performanceTargets = parsed.performanceTargets;
+        }
         if (parsed.photoUrl) {
           photoUrl = parsed.photoUrl;
         }
@@ -411,7 +415,7 @@ const parseBackupAthleteFields = (a: any) => {
     courtDays = [2, 4];
   }
 
-  return { injuryHistory, injuries, trainingDays, academyDays, courtDays, periodizationStart, periodizationEnd, dropJumpBackup, imtpBackup, posturalBackup, matches, photoUrl, anamnesis: readAnamnesisBackup(a.injury_history) };
+  return { injuryHistory, injuries, trainingDays, academyDays, courtDays, periodizationStart, periodizationEnd, dropJumpBackup, imtpBackup, posturalBackup, matches, performanceTargets, photoUrl, anamnesis: readAnamnesisBackup(a.injury_history) };
 };
 
 const serializeBackupAthleteFields = (athlete: any) => {
@@ -432,6 +436,7 @@ const serializeBackupAthleteFields = (athlete: any) => {
     imtpBackup: imtp,
     posturalBackup: postural,
     matches: athlete.matches || [],
+    ...(athlete.performanceTargets ? { performanceTargets: athlete.performanceTargets } : {}),
     photoUrl: athlete.photoUrl || athlete.photo_url || ''
   });
 };
@@ -647,6 +652,7 @@ apiRouter.get('/ler', authMiddleware, async (req, res) => {
         courtDays: parsedFields.courtDays,
         injuries: parsedFields.injuries,
         matches: parsedFields.matches || [],
+        ...(parsedFields.performanceTargets ? { performanceTargets: parsedFields.performanceTargets } : {}),
         ...(parsedFields.anamnesis !== undefined ? {anamnesis: parsedFields.anamnesis} : {}),
       wellness: (wellnessByAth[a.id] || []).map((w: any) => normalizeReadinessScore({
         ...w,
@@ -669,7 +675,16 @@ apiRouter.get('/ler', authMiddleware, async (req, res) => {
         isMatchDay: w.is_match_day ?? w.isMatchDay ?? false,
         emotionalReadiness: w.emotional_readiness ?? w.emotionalReadiness,
         psychologicalReadiness: w.psychological_readiness ?? w.psychologicalReadiness,
-        psychologyNotes: w.psychology_notes || w.psychologyNotes
+        psychologyNotes: w.psychology_notes || w.psychologyNotes,
+        sorenessType: w.soreness_type === 'doms' || w.soreness_type === 'symptom' ? w.soreness_type : (w.sorenessType === 'doms' || w.sorenessType === 'symptom' ? w.sorenessType : undefined),
+        sorenessRegions: Array.isArray(w.soreness_regions)
+          ? w.soreness_regions
+          : typeof w.soreness_regions === 'string'
+          ? safeParseJson(w.soreness_regions, [])
+          : Array.isArray(w.sorenessRegions)
+          ? w.sorenessRegions
+          : [],
+        sorenessNotes: w.soreness_notes || w.sorenessNotes || undefined
       })),
       externalSessions: (externalByAth[a.id] || []).map((es: any) => ({
         ...externalSessionFromRow(es)
@@ -896,7 +911,7 @@ const saveAthletesHandler = async (req:any, res:any) => {
       for (const w of (athlete.wellness || [])) {
         if (!w.id) w.id = `wl-${Date.now()}-${Math.random()}`;
         await writes.query(
-          'INSERT INTO wellness (id, athlete_id, date, fatigue, sleep, stress, soreness, mood, cognitive_load, readiness_score, travel_fatigue, sleep_quality, menstrual_phase, menstrual_symptoms, hrv, sleep_hours_formatted, sleep_start_time, wake_up_time, calculated_sleep_hours, is_match_day, emotional_readiness, psychological_readiness, psychology_notes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23) ON CONFLICT (id) DO UPDATE SET date = $3, fatigue = $4, sleep = $5, stress = $6, soreness = $7, mood = $8, cognitive_load = $9, readiness_score = $10, travel_fatigue = $11, sleep_quality = $12, menstrual_phase = $13, menstrual_symptoms = $14, hrv = $15, sleep_hours_formatted = $16, sleep_start_time = $17, wake_up_time = $18, calculated_sleep_hours = $19, is_match_day = $20, emotional_readiness = $21, psychological_readiness = $22, psychology_notes = $23',
+          'INSERT INTO wellness (id, athlete_id, date, fatigue, sleep, stress, soreness, mood, cognitive_load, readiness_score, travel_fatigue, sleep_quality, menstrual_phase, menstrual_symptoms, hrv, sleep_hours_formatted, sleep_start_time, wake_up_time, calculated_sleep_hours, is_match_day, emotional_readiness, psychological_readiness, psychology_notes, soreness_type, soreness_regions, soreness_notes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26) ON CONFLICT (id) DO UPDATE SET date = $3, fatigue = $4, sleep = $5, stress = $6, soreness = $7, mood = $8, cognitive_load = $9, readiness_score = $10, travel_fatigue = $11, sleep_quality = $12, menstrual_phase = $13, menstrual_symptoms = $14, hrv = $15, sleep_hours_formatted = $16, sleep_start_time = $17, wake_up_time = $18, calculated_sleep_hours = $19, is_match_day = $20, emotional_readiness = $21, psychological_readiness = $22, psychology_notes = $23, soreness_type = $24, soreness_regions = $25, soreness_notes = $26',
           [
             w.id,
             athlete.id,
@@ -920,7 +935,10 @@ const saveAthletesHandler = async (req:any, res:any) => {
             w.isMatchDay ?? false,
             w.emotionalReadiness ?? null,
             w.psychologicalReadiness ?? null,
-            w.psychologyNotes || null
+            w.psychologyNotes || null,
+            (w.soreness ?? 0) > 0 && (w.sorenessType === 'doms' || w.sorenessType === 'symptom') ? w.sorenessType : null,
+            (w.soreness ?? 0) > 0 && Array.isArray(w.sorenessRegions) ? JSON.stringify(w.sorenessRegions) : '[]',
+            (w.soreness ?? 0) > 0 && w.sorenessNotes ? String(w.sorenessNotes) : null
           ]
         );
       }
@@ -2111,6 +2129,9 @@ async function runSetup(retries = 1) {
     await client.query(`ALTER TABLE wellness ADD COLUMN IF NOT EXISTS emotional_readiness INTEGER;`).catch(() => {});
     await client.query(`ALTER TABLE wellness ADD COLUMN IF NOT EXISTS psychological_readiness INTEGER;`).catch(() => {});
     await client.query(`ALTER TABLE wellness ADD COLUMN IF NOT EXISTS psychology_notes TEXT;`).catch(() => {});
+    await client.query(`ALTER TABLE wellness ADD COLUMN IF NOT EXISTS soreness_type TEXT;`).catch(() => {});
+    await client.query(`ALTER TABLE wellness ADD COLUMN IF NOT EXISTS soreness_regions JSONB;`).catch(() => {});
+    await client.query(`ALTER TABLE wellness ADD COLUMN IF NOT EXISTS soreness_notes TEXT;`).catch(() => {});
     await client.query(`ALTER TABLE wellness ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;`);
 
     await client.query(`CREATE TABLE IF NOT EXISTS workouts (

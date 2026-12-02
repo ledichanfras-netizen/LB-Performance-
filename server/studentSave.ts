@@ -7,7 +7,7 @@ import { lockAthleteSnapshots, readSavedRevisions, readSavedWorkoutRevisions } f
 import type { Pool } from 'pg';
 import { randomUUID } from 'node:crypto';
 import { AccountScope, ScopeDenied } from './scope';
-const wellnessFields:Record<string,string>={date:'date',fatigue:'fatigue',sleep:'sleep',stress:'stress',soreness:'soreness',mood:'mood',cognitive_load:'cognitiveLoad',readiness_score:'readinessScore',travel_fatigue:'travelFatigue',sleep_quality:'sleepQuality',menstrual_phase:'menstrualPhase',menstrual_symptoms:'menstrualSymptoms',hrv:'hrv',sleep_hours_formatted:'sleepHoursFormatted',sleep_start_time:'sleepStartTime',wake_up_time:'wakeUpTime',calculated_sleep_hours:'calculatedSleepHours',is_match_day:'isMatchDay',emotional_readiness:'emotionalReadiness',psychological_readiness:'psychologicalReadiness',psychology_notes:'psychologyNotes'};
+const wellnessFields:Record<string,string>={date:'date',fatigue:'fatigue',sleep:'sleep',stress:'stress',soreness:'soreness',soreness_type:'sorenessType',soreness_regions:'sorenessRegions',soreness_notes:'sorenessNotes',mood:'mood',cognitive_load:'cognitiveLoad',readiness_score:'readinessScore',travel_fatigue:'travelFatigue',sleep_quality:'sleepQuality',menstrual_phase:'menstrualPhase',menstrual_symptoms:'menstrualSymptoms',hrv:'hrv',sleep_hours_formatted:'sleepHoursFormatted',sleep_start_time:'sleepStartTime',wake_up_time:'wakeUpTime',calculated_sleep_hours:'calculatedSleepHours',is_match_day:'isMatchDay',emotional_readiness:'emotionalReadiness',psychological_readiness:'psychologicalReadiness',psychology_notes:'psychologyNotes'};
 const sessionFields:Record<string,string>={date:'date',type:'type',duration_minutes:'durationMinutes',rpe:'rpe',notes:'notes',load:'load',activity:'activity',session_time:'time',distance_km:'distanceKm',competition_id:'competitionId'};
 export async function saveStudentData(pool:Pool,account:AccountScope,payload:any[]){
  if(account.role!=='athlete' || !account.athlete_id || !Array.isArray(payload) || payload.length!==1 || payload[0]?.id!==account.athlete_id)throw new ScopeDenied();
@@ -20,15 +20,27 @@ export async function saveStudentData(pool:Pool,account:AccountScope,payload:any
   if(!item || typeof item!=='object' || (item.id!==undefined && (typeof item.id!=='string' || !item.id || item.id.length>200)))throw new ScopeDenied();
   if(table==='external_sessions'){externalSessionColumns(item);if(typeof item.durationMinutes==='number'&&typeof item.rpe==='number'&&Number.isFinite(item.durationMinutes)&&Number.isFinite(item.rpe))item={...item,load:item.durationMinutes*item.rpe};}
   const id=item.id || randomUUID();const columns=['id','athlete_id'];const values:any[]=[id,account.athlete_id];
-  for(const [column,key] of Object.entries(fields))if(Object.hasOwn(item,key) && item[key]!==undefined){
-   let value=item[key];if(value!==null && !['string','number','boolean'].includes(typeof value) && !(column==='menstrual_symptoms' && Array.isArray(value)))throw new ScopeDenied();
+  for(const [column,key] of Object.entries(fields))if(Object.hasOwn(item,key)){
+   let value=item[key];
+   if(value===undefined){
+    if(table==='wellness' && (column==='soreness_type' || column==='soreness_notes')){columns.push(column);values.push(null);}
+    continue;
+   }
+   if(value!==null && !['string','number','boolean'].includes(typeof value) && !((column==='menstrual_symptoms' || column==='soreness_regions') && Array.isArray(value)))throw new ScopeDenied();
    if(typeof value==='number' && !Number.isFinite(value))throw new ScopeDenied();
-   if(column==='menstrual_symptoms')value=JSON.stringify(value);
+   if(column==='menstrual_symptoms' || column==='soreness_regions')value=JSON.stringify(value);
    if(column==='sleep' && typeof value==='number')value=Number(value.toFixed(2));
    columns.push(column);values.push(value);
   }
   // Required wellness metrics default to zero only for new incomplete records.
-  if(table==='wellness')for(const field of ['fatigue','sleep','stress','soreness','mood'])if(!columns.includes(field)){columns.push(field);values.push(0);}
+  if(table==='wellness'){
+   for(const field of ['fatigue','sleep','stress','soreness','mood'])if(!columns.includes(field)){columns.push(field);values.push(0);}
+   const hasSorenessDetails=['sorenessType','sorenessRegions','sorenessNotes'].some(k=>Object.hasOwn(item,k));
+   if(hasSorenessDetails && item.soreness!==undefined && Number(item.soreness)<=0){
+    const clear=(col:string,val:any)=>{const idx=columns.indexOf(col);if(idx>=0)values[idx]=val;else{columns.push(col);values.push(val);}};
+    clear('soreness_type',null);clear('soreness_regions','[]');clear('soreness_notes',null);
+   }
+  }
   if(!columns.includes('date'))throw new ScopeDenied();
   const updates=columns.filter(x=>!['id','athlete_id'].includes(x)).map(x=>`${x}=EXCLUDED.${x}`).join(',');
   const result=await c.query(`INSERT INTO public.${table}(${columns.join(',')}) VALUES(${values.map((_,i)=>`$${i+1}`).join(',')}) ON CONFLICT(id) DO UPDATE SET ${updates} WHERE ${table}.athlete_id=EXCLUDED.athlete_id RETURNING id`,values);

@@ -10,6 +10,7 @@ import { sessionInternalLoad } from './sessionMetrics';
 import { externalLoad } from './externalSessions';
 import { calculateACWR, calculateAdvancedMetrics, getAsymmetryStatus, getIQRatioStatus, getInjuryRiskLevel } from '../utils';
 import { legacyImtpNeedsReview } from './legacyImtp';
+import { formatSorenessSummary } from './wellnessSoreness';
 
 const DAY_NAMES = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 
@@ -155,6 +156,8 @@ export function buildFullAthleteChatContext(ath?: Athlete, asOf: string = todayI
       if (typeof w.psychologicalReadiness === 'number') extras.push(`Psico:${w.psychologicalReadiness}/10`);
       if (typeof w.emotionalReadiness === 'number') extras.push(`Emocional:${w.emotionalReadiness}/10`);
       if (w.psychologyNotes) extras.push(`Nota Psico:${safeText(w.psychologyNotes, 90)}`);
+      const sorenessDetail = formatSorenessSummary(w);
+      if (sorenessDetail) extras.push(`Detalhe Dor:${safeText(sorenessDetail, 140)}`);
       lines.push(
         `  • ${formatDateBr(w.date)}: Prontidão=${w.readinessScore ?? 'N/A'}% | Sono=${sleepH}h (qual:${w.sleepQuality ?? 'N/A'}/5) | Fadiga=${w.fatigue}/5 | Estresse=${w.stress}/5 | DorMusc=${w.soreness}/5 | Humor=${w.mood}/5${extras.length ? ` | ${extras.join(' | ')}` : ''}`
       );

@@ -1136,6 +1136,7 @@ export const useAthletes = (token?: string | null) => {
     setAthletes(updated);
     await save(updated, freshId);
     toast.success("Atleta cadastrado!");
+    return freshId;
   };
 
   const deleteAthlete = async (athleteId: string) => {
