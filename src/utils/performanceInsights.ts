@@ -544,6 +544,9 @@ export interface RosterTriageRow {
   isCriticalAlertToday: boolean;
   hasScheduledToday: boolean;
   hasCompletedToday: boolean;
+  hasExternalToday: boolean;
+  requiresCheckinToday: boolean;
+  isMissingCheckinToday: boolean;
   pendingRpeCount: number;
   reassessmentStatus: 'overdue' | 'today' | 'upcoming' | 'undefined' | 'future';
   reassessmentMessage: string;
@@ -614,7 +617,11 @@ export function computeCoachRosterTriage(
 
     const todayWorkouts = workouts.filter((wk) => wk.date && wk.date.startsWith(today));
     const hasScheduledToday = todayWorkouts.length > 0;
+    const hasActiveWorkoutToday = todayWorkouts.some((wk) => wk.status !== 'missed');
     const hasCompletedToday = todayWorkouts.some((wk) => wk.status === 'completed');
+    const hasExternalToday = external.some((s) => s.date && s.date.startsWith(today));
+    const requiresCheckinToday = hasActiveWorkoutToday || hasExternalToday;
+    const isMissingCheckinToday = requiresCheckinToday && !todayWell;
 
     const recentCompleted = [
       ...workouts.filter((w) => w.status === 'completed'),
@@ -649,7 +656,7 @@ export function computeCoachRosterTriage(
     if (isLowReadinessToday && readiness !== null) {
       triageSummary.push(`Prontidão baixa (${readiness}%)`);
     }
-    if (!todayWell) {
+    if (isMissingCheckinToday) {
       triageSummary.push('Sem check-in hoje');
     }
     if (pendingRpeCount > 0) {
@@ -668,7 +675,7 @@ export function computeCoachRosterTriage(
 
     if (ath.competitiveLevel === 'elite') counts.elite++;
     if (isCriticalAlertToday) counts.criticalAlerts++;
-    if (!todayWell) counts.missingCheckin++;
+    if (isMissingCheckinToday) counts.missingCheckin++;
     if (hasScheduledToday) counts.scheduledToday++;
     if (hasCompletedToday) counts.completedToday++;
     if (reSummary.status === 'overdue' || reSummary.status === 'today' || reSummary.status === 'upcoming') {
@@ -697,6 +704,9 @@ export function computeCoachRosterTriage(
       isCriticalAlertToday,
       hasScheduledToday,
       hasCompletedToday,
+      hasExternalToday,
+      requiresCheckinToday,
+      isMissingCheckinToday,
       pendingRpeCount,
       reassessmentStatus: reSummary.status,
       reassessmentMessage: reSummary.message,
@@ -846,7 +856,7 @@ export function buildTriageReminderMessage(row: RosterTriageRow): string {
   if (row.isLowReadinessToday) {
     return `Olá, ${firstName}! Sua Prontidão hoje marcou ${row.readinessDisplay}. Me avise como está se sentindo para adaptarmos volume e intensidade com segurança.`;
   }
-  if (!row.hasWellnessToday) {
+  if (row.isMissingCheckinToday) {
     return `Olá, ${firstName}! Tudo bem? Passando para lembrar do seu check-in rápido de Prontidão de hoje no LB Performance antes do treino.`;
   }
   if (row.pendingRpeCount > 0) {
@@ -858,7 +868,10 @@ export function buildTriageReminderMessage(row: RosterTriageRow): string {
   if (row.reassessmentStatus === 'overdue' || row.reassessmentStatus === 'today') {
     return `Olá, ${firstName}! Chegou o momento da sua reavaliação física para compararmos sua evolução. Vamos alinhar o melhor dia e horário?`;
   }
-  return `Olá, ${firstName}! Tudo certo para o treino de hoje no LB Performance? Qualquer ajuste que precisar, me avise!`;
+  if (row.requiresCheckinToday) {
+    return `Olá, ${firstName}! Tudo certo para o treino de hoje no LB Performance? Qualquer ajuste que precisar, me avise!`;
+  }
+  return `Olá, ${firstName}! Tudo bem? Passando para saber como você está hoje. Se fizer alguma sessão externa, lembre de registrar sua Prontidão e a PSE no LB Performance!`;
 }
 
 export function computeGoalProgress(athlete: Athlete, today: string): GoalProgressItem[] {

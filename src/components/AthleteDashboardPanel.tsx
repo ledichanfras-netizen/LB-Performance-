@@ -101,6 +101,9 @@ export default function AthleteDashboardPanel({
 
   const wellness = data.todayWellness;
   const isAthlete = role === 'athlete';
+  const hasWorkoutOrExternalToday =
+    data.todayWorkouts.some((w) => w.status !== 'missed') ||
+    (athlete.externalSessions || []).some((s) => s.date && s.date.startsWith(today));
   const latestLoad = data.latestSession ? sessionLoad(data.latestSession) : null;
   const sleep =
     wellness?.sleepHoursFormatted ||
@@ -263,7 +266,7 @@ export default function AthleteDashboardPanel({
               {isAthlete ? 'Como você está hoje?' : 'Prontidão de hoje'}
             </h3>
             <span className="text-xs font-bold text-slate-400">
-              {wellness ? 'Respondida hoje' : 'Sem registro hoje'}
+              {wellness ? 'Respondida hoje' : hasWorkoutOrExternalToday ? 'Pendente hoje' : 'Opcional (sem treino)'}
             </span>
           </div>
           {wellness ? (
@@ -316,9 +319,13 @@ export default function AthleteDashboardPanel({
             </>
           ) : (
             <p className="text-sm text-slate-400">
-              {isAthlete
-                ? 'Preencha sua prontidão para compartilhar como está se sentindo hoje.'
-                : 'O atleta ainda não respondeu à prontidão de hoje.'}
+              {hasWorkoutOrExternalToday
+                ? isAthlete
+                  ? 'Preencha sua prontidão para compartilhar como está se sentindo hoje antes da sessão.'
+                  : 'O atleta tem treino ou sessão externa hoje e ainda não respondeu à prontidão.'
+                : isAthlete
+                ? 'Sem treino programado hoje. Caso faça alguma sessão externa, registre sua prontidão antes.'
+                : 'Sem treino ou sessão externa registrada hoje — check-in opcional neste dia.'}
             </p>
           )}
           <div className="flex flex-wrap gap-2 mt-4">

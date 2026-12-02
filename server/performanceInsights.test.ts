@@ -222,12 +222,31 @@ test('computeCoachRosterTriage prioritizes critical symptom/readiness alerts and
     ] as any,
   });
 
-  const triage = computeCoachRosterTriage([steadyAthlete, criticalAthlete], '2026-12-01');
-  assert.equal(triage.counts.all, 2);
+  const restDayAthlete = makeAthlete({
+    id: 'ath-rest',
+    name: 'Lucas Folga',
+    wellness: [{ id: 'w-rest', date: '2026-12-01' }].slice(0, 0) as any,
+    workouts: [{ id: 'wk-missed', date: '2026-12-01', status: 'missed' }] as any,
+  });
+
+  const externalOnlyAthlete = makeAthlete({
+    id: 'ath-ext',
+    name: 'Paula Quadra',
+    wellness: [],
+    workouts: [],
+    externalSessions: [{ id: 'ext-1', date: '2026-12-01', type: 'Jogo', rpe: 7, durationMinutes: 60 }] as any,
+  });
+
+  const triage = computeCoachRosterTriage(
+    [steadyAthlete, criticalAthlete, restDayAthlete, externalOnlyAthlete],
+    '2026-12-01',
+  );
+  assert.equal(triage.counts.all, 4);
   assert.equal(triage.counts.elite, 1);
   assert.equal(triage.counts.criticalAlerts, 1);
-  assert.equal(triage.counts.missingCheckin, 1);
-  assert.equal(triage.counts.scheduledToday, 2);
+  // Only steadyAthlete (planned workout today) and externalOnlyAthlete (external session today) count as missingCheckin
+  assert.equal(triage.counts.missingCheckin, 2);
+  assert.equal(triage.counts.scheduledToday, 3);
   assert.equal(triage.counts.completedToday, 1);
   assert.equal(triage.counts.retentionRisk, 1);
   // Critical athlete must be sorted first
@@ -235,7 +254,15 @@ test('computeCoachRosterTriage prioritizes critical symptom/readiness alerts and
   assert.ok(triage.rows[0].triageSummary.some((s) => s.includes('Dor Sintoma')));
   assert.ok(triage.rows[0].triageSummary.some((s) => s.includes('Prontidão baixa')));
   assert.ok(triage.rows[0].triageSummary.some((s) => s.includes('PSE pendente')));
-  assert.ok(triage.rows[1].triageSummary.some((s) => s.includes('Sem check-in hoje')));
+
+  const byId = Object.fromEntries(triage.rows.map((r) => [r.id, r]));
+  assert.equal(byId['ath-ok'].isMissingCheckinToday, true);
+  assert.ok(byId['ath-ok'].triageSummary.some((s) => s.includes('Sem check-in hoje')));
+  assert.equal(byId['ath-ext'].isMissingCheckinToday, true);
+  assert.ok(byId['ath-ext'].triageSummary.some((s) => s.includes('Sem check-in hoje')));
+  assert.equal(byId['ath-rest'].isMissingCheckinToday, false);
+  assert.equal(byId['ath-rest'].requiresCheckinToday, false);
+  assert.equal(byId['ath-rest'].triageSummary.some((s) => s.includes('Sem check-in hoje')), false);
 });
 
 test('AthleteDashboardPanel and MetricEvolution SSR output expose new symmetry, adherence, PR, and zone sections', () => {
@@ -327,6 +354,14 @@ test('buildTriageReminderMessage tailors reminder by highest athlete priority', 
     id: 'ath-miss',
     name: 'Ana Paula',
     wellness: [{ id: 'w0', date: '2026-11-20', readinessScore: 80 }] as any,
+    workouts: [{ id: 'wk-miss', date: '2026-12-01', status: 'planned' }] as any,
+  });
+  const restAthlete = makeAthlete({
+    id: 'ath-rest-msg',
+    name: 'Rafael Souza',
+    wellness: [{ id: 'w-recent', date: '2026-11-30', readinessScore: 82 }] as any,
+    workouts: [],
+    externalSessions: [],
   });
   const pendingRpeAthlete = makeAthlete({
     id: 'ath-rpe',
@@ -335,11 +370,12 @@ test('buildTriageReminderMessage tailors reminder by highest athlete priority', 
     workouts: [{ id: 'wk1', date: '2026-12-01', status: 'completed' }] as any,
   });
 
-  const triage = computeCoachRosterTriage([critAthlete, missingAthlete, pendingRpeAthlete], '2026-12-01');
+  const triage = computeCoachRosterTriage([critAthlete, missingAthlete, restAthlete, pendingRpeAthlete], '2026-12-01');
   const byId = Object.fromEntries(triage.rows.map((r) => [r.id, r]));
 
   assert.match(buildTriageReminderMessage(byId['ath-crit']), /dor sintoma/i);
   assert.match(buildTriageReminderMessage(byId['ath-miss']), /check-in rápido de Prontidão/i);
+  assert.match(buildTriageReminderMessage(byId['ath-rest-msg']), /sessão externa/i);
   assert.match(buildTriageReminderMessage(byId['ath-rpe']), /faltou registrar a PSE/i);
 });
 

@@ -823,7 +823,7 @@ const EliteHubApp: FC<{
         rows = rows.filter((r) => r.isCriticalAlertToday);
         break;
       case "missing-checkin":
-        rows = rows.filter((r) => !r.hasWellnessToday);
+        rows = rows.filter((r) => r.isMissingCheckinToday);
         break;
       case "scheduled-today":
         rows = rows.filter((r) => r.hasScheduledToday);
@@ -902,11 +902,17 @@ const EliteHubApp: FC<{
         : null;
 
     if (user.role === "athlete" && athlete && !isAssessmentOnly(athlete)) {
-      // 1. Wellness Missing
+      // 1. Wellness Missing (apenas se tiver treino ou sessão externa hoje)
       const hasWellnessToday = (athlete.wellness || []).some(
         (w) => w.date && w.date.startsWith(today),
       );
-      if (!hasWellnessToday) {
+      const hasActiveWorkoutToday = (athlete.workouts || []).some(
+        (w) => w.date && w.date.startsWith(today) && w.status !== "missed",
+      );
+      const hasExternalToday = (athlete.externalSessions || []).some(
+        (s) => s.date && s.date.startsWith(today),
+      );
+      if (!hasWellnessToday && (hasActiveWorkoutToday || hasExternalToday)) {
         list.push({
           id: "wellness",
           text: "“Atualize sua prontidão hoje”",
@@ -992,9 +998,13 @@ const EliteHubApp: FC<{
           }
         }
 
-        const hasWorkoutToday = (a.workouts || []).some(
-          (w) => w.date && w.date.startsWith(today) && (w.status === "planned" || w.status === "in_progress")
-        );
+        const hasWorkoutOrExternalToday =
+          (a.workouts || []).some(
+            (w) => w.date && w.date.startsWith(today) && w.status !== "missed"
+          ) ||
+          (a.externalSessions || []).some(
+            (s) => s.date && s.date.startsWith(today)
+          );
 
         const todayWellness = (a.wellness || []).find(
           (w) => w.date && w.date.startsWith(today)
@@ -1022,11 +1032,11 @@ const EliteHubApp: FC<{
               type: "warning" as const,
               athleteId: a.id,
             });
-        } else if (hasWorkoutToday) {
-          // Apenas notifica prontidão faltante se o atleta tem treino programado para hoje
+        } else if (hasWorkoutOrExternalToday) {
+          // Apenas notifica prontidão faltante se o atleta tem treino ou sessão externa hoje
           list.push({
             id: `missing-wel-${a.id}-${today}`,
-            text: `“${(a.name || "Atleta").split(" ")[0]} tem treino hoje e não preencheu a prontidão”`,
+            text: `“${(a.name || "Atleta").split(" ")[0]} tem treino ou sessão externa hoje e não preencheu a prontidão”`,
             type: "warning" as const,
             athleteId: a.id,
           });
@@ -2582,7 +2592,7 @@ const EliteHubApp: FC<{
                       {
                         key: "missing-checkin" as const,
                         label: "Check-in Pendente Hoje",
-                        sub: "Ainda não responderam prontidão",
+                        sub: "Com treino ou sessão externa hoje sem prontidão",
                         value: coachRosterTriage.counts.missingCheckin,
                         icon: ClipboardCheck,
                         accent: "text-amber-400",
@@ -2843,13 +2853,19 @@ const EliteHubApp: FC<{
                                         <span
                                           className={`font-bold tabular-nums ${
                                             ath.readinessDisplay === "—"
-                                              ? "text-slate-400"
+                                              ? ath.isMissingCheckinToday
+                                                ? "text-amber-400"
+                                                : "text-slate-500"
                                               : ath.isLowReadinessToday
                                               ? "text-rose-400"
                                               : "text-emerald-400"
                                           }`}
                                         >
-                                          {ath.readinessDisplay === "—" ? "Pendente" : ath.readinessDisplay}
+                                          {ath.readinessDisplay === "—"
+                                            ? ath.isMissingCheckinToday
+                                              ? "Pendente"
+                                              : "Sem treino"
+                                            : ath.readinessDisplay}
                                         </span>
                                       </div>
                                       <div>
@@ -3007,9 +3023,15 @@ const EliteHubApp: FC<{
                                         {/* Readiness */}
                                         <td className="py-3 px-3 text-xs font-mono tabular-nums font-black text-center">
                                           {ath.readinessDisplay === "—" ? (
-                                            <span className="text-slate-500 font-normal" title="Prontidão não preenchida hoje">
-                                              Pendente
-                                            </span>
+                                            ath.isMissingCheckinToday ? (
+                                              <span className="text-amber-400 font-semibold" title="Tem treino ou sessão externa hoje e ainda não preencheu prontidão">
+                                                Pendente
+                                              </span>
+                                            ) : (
+                                              <span className="text-slate-500 font-normal" title="Sem treino ou sessão externa hoje — check-in opcional">
+                                                Sem treino
+                                              </span>
+                                            )
                                           ) : ath.isLowReadinessToday ? (
                                             <span className="text-rose-400 font-extrabold">
                                               {ath.readinessDisplay} · Baixa

@@ -279,25 +279,39 @@ process.on('unhandledRejection', (reason: any) => {
   console.error('[UNHANDLED REJECTION]', reason);
 });
 
-function getPort(): number {
-  const portArgIndex = process.argv.indexOf('--port');
-  if (portArgIndex !== -1 && process.argv[portArgIndex + 1]) {
-    const p = parseInt(process.argv[portArgIndex + 1], 10);
-    if (!isNaN(p)) return p;
+function readCliArg(name: string): string | undefined {
+  const exactIndex = process.argv.indexOf(name);
+  if (exactIndex !== -1 && process.argv[exactIndex + 1] && !process.argv[exactIndex + 1].startsWith('--')) {
+    return process.argv[exactIndex + 1];
   }
+  const prefixed = process.argv.find((arg) => arg.startsWith(`${name}=`));
+  if (prefixed) {
+    return prefixed.slice(name.length + 1);
+  }
+  return undefined;
+}
+
+function getPort(): number {
+  const cliPort = readCliArg('--port');
+  if (cliPort) {
+    const p = parseInt(cliPort, 10);
+    if (!isNaN(p) && p > 0) return p;
+  }
+  if (process.env.APP_PORT) {
+    const p = parseInt(process.env.APP_PORT, 10);
+    if (!isNaN(p) && p > 0) return p;
+  }
+  const isProd = process.env.NODE_ENV === 'production';
   if (process.env.PORT) {
     const p = parseInt(process.env.PORT, 10);
-    if (!isNaN(p)) return p;
+    // Cloud Run / preview containers inject PORT=8080 for nginx ingress; dev server must stay on 3000 unless explicitly passed --port.
+    if (!isNaN(p) && p > 0 && (isProd || p !== 8080)) return p;
   }
   return 3000;
 }
 
 function getHost(): string {
-  const hostArgIndex = process.argv.indexOf('--host');
-  if (hostArgIndex !== -1 && process.argv[hostArgIndex + 1]) {
-    return process.argv[hostArgIndex + 1];
-  }
-  return process.env.HOST || '0.0.0.0';
+  return readCliArg('--host') || process.env.HOST || '0.0.0.0';
 }
 
 const app = express();
@@ -2251,7 +2265,8 @@ async function runSetup(retries = 1) {
       console.error("Erro ao configurar banco de dados:", error.message);
     }
 
-    if (retries > 0) {
+    const isPermissionError = error?.code === '42501' || String(error?.message || '').toLowerCase().includes('permission denied');
+    if (retries > 0 && !isPermissionError) {
       console.log(`Aguardando 5 segundos antes de tentar novamente (${retries} restantes)...`);
       await new Promise(resolve => setTimeout(resolve, 5000));
       return runSetup(retries - 1);
@@ -2279,15 +2294,31 @@ async function startServer() {
   
   if (!isProd) {
     console.log("Iniciando Vite Middleware...");
-    const vite = await createViteServer({
+    const vitePromise = createViteServer({
       server: { 
         middlewareMode: true,
         hmr: false,
+        ws: false,
         allowedHosts: true
       },
       appType: 'spa',
+    }).then((vite) => {
+      console.log("[SERVIÇO] Vite Middleware pronto.");
+      return vite;
     });
-    app.use(vite.middlewares);
+    vitePromise.catch((e) => {
+      console.error("[SERVIÇO] Erro ao iniciar Vite Middleware:", e);
+    });
+
+    app.use(async (req, res, next) => {
+      if (req.originalUrl.startsWith('/api')) return next();
+      try {
+        const vite = await vitePromise;
+        vite.middlewares(req, res, next);
+      } catch (e) {
+        next(e);
+      }
+    });
     
     app.use('*', async (req, res, next) => {
       const url = req.originalUrl;
@@ -2295,6 +2326,7 @@ async function startServer() {
         return res.status(404).json({ error: 'Rota da API não encontrada.' });
       }
       try {
+        const vite = await vitePromise;
         let template = await fs.readFile(path.resolve(__dirname, 'index.html'), 'utf-8');
         template = await vite.transformIndexHtml(url, template);
         
@@ -2315,7 +2347,10 @@ async function startServer() {
           'Expires': '0'
         }).end(template);
       } catch (e) {
-        vite.ssrFixStacktrace(e as Error);
+        try {
+          const vite = await vitePromise;
+          vite.ssrFixStacktrace(e as Error);
+        } catch {}
         next(e);
       }
     });
@@ -2377,10 +2412,14 @@ async function startServer() {
     });
   }
 
-  app.listen(port, host, () => {
+  const httpServer = app.listen(port, host, () => {
     console.log(`[SERVIÇO] Servidor Iniciado`);
     console.log(`[SERVIÇO] Host: ${host} | Porta: ${port}`);
     console.log(`[SERVIÇO] Modo: ${isProd ? 'PRODUÇÃO' : 'DESENVOLVIMENTO'}`);
+  });
+  httpServer.on('error', (err: any) => {
+    console.error(`[SERVIÇO] Falha ao iniciar servidor em ${host}:${port}:`, err?.message || err);
+    process.exit(1);
   });
 }
 
