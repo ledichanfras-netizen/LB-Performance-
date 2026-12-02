@@ -62,17 +62,22 @@ export function billingInvoices(pool:Pool,admin:RequestHandler){
    if(action==='cancel'){
     await c.query("UPDATE lb_billing.invoices SET status='cancelled',note=$2 WHERE id=$1",[id,b.note.trim()]);
    }else{
+    if(b.amountCents!==undefined&&(!Number.isSafeInteger(b.amountCents)||b.amountCents<0||b.amountCents>2147483647))throw Error('PAYMENT');
+    const finalAmountCents=b.amountCents!==undefined?b.amountCents:invoice.amount_cents;
     const today=(await c.query("SELECT (now() AT TIME ZONE 'America/Sao_Paulo')::date::text AS day")).rows[0].day;
-    if(b.paidOn>today||(['courtesy','trial'].includes(b.method)&&invoice.amount_cents!==0))throw Error('PAYMENT');
+    if(b.paidOn>today||(['courtesy','trial'].includes(b.method)&&finalAmountCents!==0))throw Error('PAYMENT');
     // An older legacy renewal must not be counted again against the same period.
     const sub=(await c.query('SELECT valid_until FROM lb_billing.subscriptions WHERE id=$1',[invoice.subscription_id])).rows[0];
     if(sub.valid_until&&new Date(sub.valid_until)>=new Date(invoice.period_start+'T03:00:00Z'))throw Error('OVERLAP');
     if(sub.valid_until&&new Date(sub.valid_until).getTime()>=Date.now()){const last=new Date(sub.valid_until).toLocaleDateString('sv-SE',{timeZone:'America/Sao_Paulo'});if(invoice.period_start!==shiftBillingDate(last,1))throw Error('OVERLAP');}
     const entryId=randomUUID();
     await c.query(`INSERT INTO lb_billing.entries(id,request_id,subscription_id,kind,amount_cents,method,reason,recorded_by,valid_until,effective_on)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,(($9::date+1)::timestamp AT TIME ZONE 'America/Sao_Paulo')-interval '1 millisecond',$10::date)`,[entryId,'invoice-'+id,invoice.subscription_id,['courtesy','trial'].includes(b.method)?'grant':'payment',invoice.amount_cents,b.method,b.note.trim()||'Recebimento confirmado',req.user.id,invoice.period_end,b.paidOn]);
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,(($9::date+1)::timestamp AT TIME ZONE 'America/Sao_Paulo')-interval '1 millisecond',$10::date)`,[entryId,'invoice-'+id,invoice.subscription_id,['courtesy','trial'].includes(b.method)?'grant':'payment',finalAmountCents,b.method,b.note.trim()||'Recebimento confirmado',req.user.id,invoice.period_end,b.paidOn]);
     await c.query("UPDATE lb_billing.subscriptions SET access_start=CASE WHEN valid_until>=now() THEN COALESCE(access_start,(now() AT TIME ZONE 'America/Sao_Paulo')::date) ELSE $3::date END,valid_until=(($2::date+1)::timestamp AT TIME ZONE 'America/Sao_Paulo')-interval '1 millisecond',suspended=false,renewal_cancelled=false WHERE id=$1",[invoice.subscription_id,invoice.period_end,invoice.period_start]);
-    await c.query("UPDATE lb_billing.invoices SET status='paid',paid_on=$2::date,method=$3,note=$4,entry_id=$5 WHERE id=$1",[id,b.paidOn,b.method,b.note.trim(),entryId]);
+    await c.query("UPDATE lb_billing.invoices SET status='paid',paid_on=$2::date,method=$3,note=$4,entry_id=$5,amount_cents=$6 WHERE id=$1",[id,b.paidOn,b.method,b.note.trim(),entryId,finalAmountCents]);
+    const auditDetail=finalAmountCents!==invoice.amount_cents?`valor ajustado de ${invoice.amount_cents} para ${finalAmountCents}; ${b.note.trim()||'Recebimento confirmado'}`:(b.note.trim()||'Recebimento confirmado');
+    await c.query('INSERT INTO lb_billing.audit_events(id,subscription_id,action,reason,actor_id) VALUES($1,$2,$3,$4,$5)',[randomUUID(),invoice.subscription_id,'invoice-'+action,`${id}: ${auditDetail}`,req.user.id]);
+    await c.query('COMMIT');return res.json({confirmed:true});
    }
    await c.query('INSERT INTO lb_billing.audit_events(id,subscription_id,action,reason,actor_id) VALUES($1,$2,$3,$4,$5)',[randomUUID(),invoice.subscription_id,'invoice-'+action,`${id}: ${b.note.trim()||'Recebimento confirmado'}`,req.user.id]);
    await c.query('COMMIT');res.json({confirmed:true});

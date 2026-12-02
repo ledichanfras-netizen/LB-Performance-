@@ -23,10 +23,13 @@ export function billingManagement(pool:Pool,admin:RequestHandler){
      // Archive rather than delete: existing contracts retain their plan reference.
      after=(await c.query('UPDATE lb_billing.plans SET archived=true WHERE id=$1 RETURNING *',[id])).rows[0];
     }else{
-     if(typeof b.name!=='string'||!b.name.trim()||b.name.length>100||!['coach','athlete'].includes(b.audience)||!Number.isSafeInteger(b.priceCents)||b.priceCents<0||!Number.isInteger(b.durationDays)||b.durationDays<1||b.durationDays>366||!Number.isInteger(b.graceDays)||b.graceDays<0||b.graceDays>30||(b.athleteLimit!==null&&(!Number.isInteger(b.athleteLimit)||b.athleteLimit<1))||typeof b.deliveries!=='string'||b.deliveries.length>5000||typeof b.resources!=='string'||b.resources.length>5000)throw Error('Dados do plano inválidos.');
+     const normalizedPriceCents=b.priceCents===undefined||b.priceCents===null||b.priceCents===''?0:b.priceCents;
+     const normalizedCalendarMonths=b.calendarMonths===undefined?old.calendar_months:(b.calendarMonths===''?null:b.calendarMonths);
+     const normalizedByPeriodization=b.byPeriodization===undefined?Boolean(old.by_periodization):Boolean(b.byPeriodization);
+     if(typeof b.name!=='string'||!b.name.trim()||b.name.length>100||!['coach','athlete'].includes(b.audience)||!Number.isSafeInteger(normalizedPriceCents)||normalizedPriceCents<0||!Number.isInteger(b.durationDays)||b.durationDays<1||b.durationDays>366||!Number.isInteger(b.graceDays)||b.graceDays<0||b.graceDays>30||(normalizedCalendarMonths!==null&&![1,3,6,12].includes(normalizedCalendarMonths))||(b.athleteLimit!==null&&(!Number.isInteger(b.athleteLimit)||b.athleteLimit<1))||typeof b.deliveries!=='string'||b.deliveries.length>5000||typeof b.resources!=='string'||b.resources.length>5000)throw Error('Dados do plano inválidos.');
      const linked=(await c.query('SELECT 1 FROM lb_billing.subscriptions WHERE plan_id=$1 LIMIT 1',[id])).rows.length>0;
      if(linked&&(b.audience!==old.audience||b.athleteLimit!==old.athlete_limit||b.graceDays!==old.grace_days))throw Error('Plano vinculado: para alterar público, limite ou tolerância, crie outro pacote e transfira as assinaturas.');
-     after=(await c.query('UPDATE lb_billing.plans SET name=$2,audience=$3,price_cents=$4,duration_days=$5,grace_days=$6,athlete_limit=$7,deliveries=$8,resources=$9 WHERE id=$1 RETURNING *',[id,b.name.trim(),b.audience,b.priceCents,b.durationDays,b.graceDays,b.athleteLimit,b.deliveries.trim(),b.resources.trim()])).rows[0];
+     after=(await c.query('UPDATE lb_billing.plans SET name=$2,audience=$3,price_cents=$4,duration_days=$5,grace_days=$6,athlete_limit=$7,deliveries=$8,resources=$9,calendar_months=$10,by_periodization=$11 WHERE id=$1 RETURNING *',[id,b.name.trim(),b.audience,normalizedPriceCents,b.durationDays,b.graceDays,b.athleteLimit,b.deliveries.trim(),b.resources.trim(),normalizedCalendarMonths,normalizedByPeriodization])).rows[0];
     }
    }else if(entity==='entries'){
     if(old.voided_at)throw Error('Este lançamento já foi cancelado.');

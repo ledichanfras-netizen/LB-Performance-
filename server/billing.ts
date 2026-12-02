@@ -73,10 +73,26 @@ export function billingRouter(pool: Pool, authenticate: RequestHandler) {
     }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
   }));
   router.post('/plans', admin, run(async (req: any, res: any) => {
-    const { name, audience, priceCents, durationDays, graceDays = 3, athleteLimit = null, deliveries = '', resources = '' } = req.body;
-    if (typeof name !== 'string' || !name.trim() || name.length > 100 || !['coach','athlete'].includes(audience) || !Number.isSafeInteger(priceCents) || priceCents < 0 || !Number.isInteger(durationDays) || durationDays < 1 || durationDays > 366 || !Number.isInteger(graceDays) || graceDays < 0 || graceDays > 30 || (athleteLimit !== null && (!Number.isInteger(athleteLimit) || athleteLimit < 1))) throw Error('INVALID');
-    if(typeof deliveries!=='string'||deliveries.length>5000||typeof resources!=='string'||resources.length>5000)throw Error('INVALID');
-    const result = await pool.query('INSERT INTO lb_billing.plans(id,name,audience,price_cents,duration_days,grace_days,athlete_limit,deliveries,resources) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *', [randomUUID(), name.trim(), audience, priceCents, durationDays, graceDays, athleteLimit, deliveries.trim(), resources.trim()]);
+    const { name, audience, priceCents, durationDays, graceDays = 3, athleteLimit = null, deliveries = '', resources = '', calendarMonths = null, byPeriodization = false } = req.body;
+    const normalizedPriceCents = priceCents === undefined || priceCents === null || priceCents === '' ? 0 : priceCents;
+    const normalizedCalendarMonths = calendarMonths === undefined || calendarMonths === '' ? null : calendarMonths;
+    const normalizedByPeriodization = Boolean(byPeriodization);
+    const fallbackDays = normalizedCalendarMonths ? ({ 1: 30, 3: 90, 6: 180, 12: 365 } as Record<number, number>)[normalizedCalendarMonths] : undefined;
+    const normalizedDurationDays = durationDays === undefined || durationDays === null || durationDays === '' ? fallbackDays : durationDays;
+    if (
+      typeof name !== 'string' || !name.trim() || name.length > 100 ||
+      !['coach','athlete'].includes(audience) ||
+      !Number.isSafeInteger(normalizedPriceCents) || normalizedPriceCents < 0 ||
+      !Number.isInteger(normalizedDurationDays) || normalizedDurationDays < 1 || normalizedDurationDays > 366 ||
+      !Number.isInteger(graceDays) || graceDays < 0 || graceDays > 30 ||
+      (normalizedCalendarMonths !== null && ![1, 3, 6, 12].includes(normalizedCalendarMonths)) ||
+      (athleteLimit !== null && (!Number.isInteger(athleteLimit) || athleteLimit < 1))
+    ) throw Error('INVALID');
+    if (typeof deliveries !== 'string' || deliveries.length > 5000 || typeof resources !== 'string' || resources.length > 5000) throw Error('INVALID');
+    const result = await pool.query(
+      'INSERT INTO lb_billing.plans(id,name,audience,price_cents,duration_days,grace_days,calendar_months,by_periodization,athlete_limit,deliveries,resources) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *',
+      [randomUUID(), name.trim(), audience, normalizedPriceCents, normalizedDurationDays, graceDays, normalizedCalendarMonths, normalizedByPeriodization, athleteLimit, deliveries.trim(), resources.trim()]
+    );
     res.status(201).json(result.rows[0]);
   }));
   router.post('/subscriptions', admin, run(async (req: any, res: any) => {

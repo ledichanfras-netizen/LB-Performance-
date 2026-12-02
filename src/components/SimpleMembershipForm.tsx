@@ -1,36 +1,54 @@
 import React,{useState} from 'react';
 import BrazilianDateInput from './BrazilianDateInput';
-import {billingDurations,billingPeriod,BillingDuration,shiftBillingDate} from '../utils/billingPeriod';
+import {billingDurations,billingPeriod,BillingDuration,shiftBillingDate,parseMoneyToCents} from '../utils/billingPeriod';
 const today=()=>new Date().toLocaleDateString('sv-SE',{timeZone:'America/Sao_Paulo'});
 const localDate=(value:string)=>new Date(value).toLocaleDateString('sv-SE',{timeZone:'America/Sao_Paulo'});
+const formatMoney=(cents:number)=>(cents/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
 export default function SimpleMembershipForm({users,plans,subscriptions,initial,onSave,onCancel,busy}:{users:any[];plans:any[];subscriptions:any[];initial?:any;onSave:(body:any)=>Promise<boolean>;onCancel:()=>void;busy:boolean}){
  const defaultStart=(id:string)=>{const selected=users.find(u=>u.id===id);const sub=subscriptions.find(s=>selected?.athlete_id?s.athlete_id===selected.athlete_id:s.user_id===(selected?.user_id||id))||(initial&&(!id||id===(initial.athlete_id?'athlete:'+initial.athlete_id:'user:'+initial.user_id))?initial:undefined);if(sub?.valid_until)return shiftBillingDate(localDate(sub.valid_until),1);if(sub?.registered_on)return sub.registered_on.slice(0,10);return today();};
  const initialDuration=(p:any):BillingDuration=>p?.by_periodization?'periodization':({1:'monthly',3:'quarterly',6:'half_year',12:'yearly'} as any)[p?.calendar_months]||({90:'quarterly',180:'half_year',365:'yearly',366:'yearly'} as any)[p?.duration_days]||'monthly';
  const [search,setSearch]=useState(''),[userId,setUserId]=useState(initial?(initial.athlete_id?'athlete:'+initial.athlete_id:'user:'+initial.user_id):''),[template,setTemplate]=useState(initial?.plan_id||'');
  const [name,setName]=useState(initial?.plan_name||'Acompanhamento LB Performance'),[duration,setDuration]=useState<BillingDuration>(initialDuration(initial));
- const [amount,setAmount]=useState(initial?String(initial.price_cents/100).replace('.',','):''),[start,setStart]=useState(defaultStart(initial?(initial.athlete_id?'athlete:'+initial.athlete_id:'user:'+initial.user_id):'')),[end,setEnd]=useState('');
+ const [amount,setAmount]=useState(initial&&initial.price_cents>0?(initial.price_cents/100).toFixed(2).replace('.',','):'');
+ const [amountTouched,setAmountTouched]=useState(false);
+ const [flexiblePlan,setFlexiblePlan]=useState(()=>!initial||initial.price_cents===0);
+ const [start,setStart]=useState(defaultStart(initial?(initial.athlete_id?'athlete:'+initial.athlete_id:'user:'+initial.user_id):'')),[end,setEnd]=useState('');
  const [grace,setGrace]=useState(String(initial?.grace_days||0)),[courtesy,setCourtesy]=useState(initial?.complimentary_until||''),[required,setRequired]=useState(initial?.payment_required===true);
  const [received,setReceived]=useState(false),[method,setMethod]=useState('pix'),[paidOn,setPaidOn]=useState(today()),[error,setError]=useState('');
  const [requestId,setRequestId]=useState(()=>crypto.randomUUID());
  let preview:ReturnType<typeof billingPeriod>|undefined,previewError='';try{preview=billingPeriod(start,duration,end);}catch(e:any){previewError=e.message;}
- const cents=()=>{const s=amount.trim().replace(/\s|R\$/g,'');const normalized=s.includes(',')?s.replace(/\./g,'').replace(',','.'):s;if(!/^\d+(\.\d{1,2})?$/.test(normalized))throw Error('Informe um valor válido, por exemplo 150,00.');return Math.round(Number(normalized)*100);};
- const choosePlan=(id:string)=>{setTemplate(id);const p=plans.find(p=>p.id===id);if(p){setName(p.name);setAmount(String(p.price_cents/100).replace('.',','));setDuration(initialDuration(p));setGrace(String(p.grace_days||0));}};
- return <form id="simple-membership" className="bg-slate-800 p-5 rounded-xl space-y-4" onSubmit={async e=>{e.preventDefault();if(busy)return;setError('');try{const ok=await onSave({requestId,athleteId:users.find(u=>u.id===userId)?.athlete_id||undefined,userId:users.find(u=>u.id===userId)?.athlete_id?undefined:(users.find(u=>u.id===userId)?.user_id||userId.replace(/^user:/,'')),planId:template||undefined,name,duration,startOn:start,endOn:duration==='periodization'?end:undefined,amountCents:cents(),graceDays:Number(grace),complimentaryUntil:courtesy||null,paymentRequired:required,received,paidOn:received?paidOn:undefined,method:received?method:undefined,confirmed:received});if(ok)setRequestId(crypto.randomUUID());}catch(e:any){setError(e.message);}}}>
+ const parsedAmountCents=parseMoneyToCents(amount);
+ const cents=()=>{if(parsedAmountCents===null)throw Error('Informe o valor combinado com este atleta (ex.: 450,00 ou 0,00 para cortesia/teste).');return parsedAmountCents;};
+ const choosePlan=(id:string)=>{
+  setTemplate(id);
+  if(!id){setFlexiblePlan(true);return;}
+  const p=plans.find(p=>p.id===id);
+  if(p){
+   setName(p.name);
+   setDuration(initialDuration(p));
+   setGrace(String(p.grace_days||0));
+   setFlexiblePlan(p.price_cents===0);
+   if(p.price_cents>0){setAmount((p.price_cents/100).toFixed(2).replace('.',','));setAmountTouched(false);}
+   else if(!amountTouched){setAmount('');}
+  }
+ };
+ return <form id="simple-membership" className="bg-slate-800 p-5 rounded-xl space-y-4" onSubmit={async e=>{e.preventDefault();if(busy)return;setError('');try{const ok=await onSave({requestId,athleteId:users.find(u=>u.id===userId)?.athlete_id||undefined,userId:users.find(u=>u.id===userId)?.athlete_id?undefined:(users.find(u=>u.id===userId)?.user_id||userId.replace(/^user:/,'')),planId:template||undefined,name,duration,startOn:start,endOn:duration==='periodization'?end:undefined,amountCents:cents(),flexiblePrice:flexiblePlan,graceDays:Number(grace),complimentaryUntil:courtesy||null,paymentRequired:required,received,paidOn:received?paidOn:undefined,method:received?method:undefined,confirmed:received});if(ok)setRequestId(crypto.randomUUID());}catch(e:any){setError(e.message);}}}>
   <h2 className="text-xl font-bold">{initial?'Novo período':'Novo plano'}</h2>
   <label className="block">Buscar aluno<input type="search" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Digite o nome" className="billing-field w-full"/></label>
   <label className="block">Aluno ou treinador<select required value={userId} disabled={!!initial} onChange={e=>{setUserId(e.target.value);setStart(defaultStart(e.target.value));setTemplate('');}} className="billing-field w-full"><option value="">Selecione</option>{users.filter(u=>u.id===userId||u.username.toLocaleLowerCase('pt-BR').includes(search.toLocaleLowerCase('pt-BR'))).map(u=><option key={u.id} value={u.id}>{u.username}{u.role==='coach'?' · Treinador':''}</option>)}</select></label>
   <p className="text-sm">Você pode cadastrar o plano mesmo que o aluno ainda não tenha acesso ao aplicativo.</p>
-  <label className="block">Plano<select value={template} onChange={e=>choosePlan(e.target.value)} className="billing-field w-full"><option value="">Personalizado</option>{plans.filter(p=>!p.archived&&p.audience===(users.find(u=>u.id===userId)?.role||'athlete')).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+  <label className="block">Plano<select value={template} onChange={e=>choosePlan(e.target.value)} className="billing-field w-full"><option value="">Personalizado (sem valor fixo)</option>{plans.filter(p=>!p.archived&&p.audience===(users.find(u=>u.id===userId)?.role||'athlete')).map(p=><option key={p.id} value={p.id}>{p.name} · {p.price_cents>0?formatMoney(p.price_cents):'Sem valor fixo'}</option>)}</select></label>
   <label className="block">Nome do plano<input required maxLength={100} value={name} onChange={e=>setName(e.target.value)} className="billing-field w-full"/></label>
   <label className="block">Duração do plano<select value={duration} onChange={e=>setDuration(e.target.value as BillingDuration)} className="billing-field w-full">{Object.entries(billingDurations).map(([v,label])=><option key={v} value={v}>{label}</option>)}</select></label>
-  <div><p>Pagamento</p><p className="billing-field">Integral pelo período</p></div>
-  <label className="block">Valor total do plano (R$)<input required inputMode="decimal" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="Ex.: 450,00" className="billing-field w-full"/></label>
+  <div><p>Pagamento</p><p className="billing-field">Valor combinado para este período</p></div>
+  <label className="block">Valor combinado com o atleta (R$)<input required inputMode="decimal" value={amount} onChange={e=>{setAmount(e.target.value);setAmountTouched(true);}} placeholder="Ex.: 450,00 (ou 0,00 para cortesia)" className="billing-field w-full"/></label>
+  <label className="flex gap-3 text-sm"><input type="checkbox" checked={flexiblePlan} onChange={e=>setFlexiblePlan(e.target.checked)}/>Manter assinatura sem valor fixo (definir ou ajustar o valor a cada nova cobrança)</label>
   <label className="block">Início e primeiro vencimento<BrazilianDateInput required value={start} onChange={setStart} className="billing-field w-full"/></label>
   {duration==='periodization'&&<label className="block">Término da periodização<BrazilianDateInput required min={start} value={end} onChange={setEnd} className="billing-field w-full"/></label>}
   {preview?<p className="billing-success">Período: {preview.start.split('-').reverse().join('/')} a {preview.end.split('-').reverse().join('/')} · {preview.days} dias</p>:<p role="status">{previewError}</p>}
   <details><summary className="cursor-pointer font-bold">Liberação e tolerância (opcional)</summary><div className="space-y-4 pt-3"><label className="block">Tolerância após período pago (dias)<input type="number" min="0" max="30" required value={grace} onChange={e=>setGrace(e.target.value)} className="billing-field w-full"/></label><label className="block">Liberação de cortesia até<BrazilianDateInput value={courtesy} onChange={setCourtesy} className="billing-field w-full"/></label><label className="flex gap-3"><input type="checkbox" checked={required} onChange={e=>setRequired(e.target.checked)}/>Exigir período pago para acessar o aplicativo</label></div></details>
   <label className="flex gap-3 font-bold"><input type="checkbox" checked={received} onChange={e=>setReceived(e.target.checked)}/>Já recebi este pagamento</label>
-  {received&&<div className="space-y-4"><label className="block">Forma de pagamento<select value={method} onChange={e=>setMethod(e.target.value)} className="billing-field w-full"><option value="pix">Pix</option><option value="cash">Dinheiro</option><option value="transfer">Transferência</option><option value="payment_link">Link de pagamento (já recebido)</option>{Number(amount.replace(',','.'))===0&&<><option value="courtesy">Cortesia</option><option value="trial">Teste</option></>}</select></label><label className="block">Data do recebimento<BrazilianDateInput required max={today()} value={paidOn} onChange={setPaidOn} className="billing-field w-full"/></label><label className="flex gap-3"><input required type="checkbox"/>Confirmo que recebi o valor integral informado.</label></div>}
+  {received&&<div className="space-y-4"><label className="block">Forma de pagamento<select value={method} onChange={e=>setMethod(e.target.value)} className="billing-field w-full"><option value="pix">Pix</option><option value="cash">Dinheiro</option><option value="transfer">Transferência</option><option value="payment_link">Link de pagamento (já recebido)</option>{parsedAmountCents===0&&<><option value="courtesy">Cortesia</option><option value="trial">Teste</option></>}</select></label><label className="block">Data do recebimento<BrazilianDateInput required max={today()} value={paidOn} onChange={setPaidOn} className="billing-field w-full"/></label><label className="flex gap-3"><input required type="checkbox"/>Confirmo que recebi o valor integral informado{parsedAmountCents!==null?` (${formatMoney(parsedAmountCents)})`:''}.</label></div>}
   {error&&<p role="alert" className="text-red-300">{error}</p>}
   <div className="billing-actions"><button disabled={busy||!preview} className="billing-primary">{busy?'Salvando…':received?'Salvar e registrar pagamento':'Salvar plano'}</button><button type="button" disabled={busy} className="billing-secondary" onClick={onCancel}>Cancelar</button></div>
  </form>;

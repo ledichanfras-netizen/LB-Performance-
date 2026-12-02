@@ -5,7 +5,7 @@ export default function Settings({user}:{user:UserWithPlan}) {
  const items = [
   {to:'/acessos',title:'Acessos e convites',text:'Cadastrar organizações, convidar treinadores e vincular o acesso dos alunos.'},
   ...(user.platformAdmin ? [
-   {to:'/assinaturas#planos',title:'Planos e pacotes',text:'Criar pacotes para alunos e treinadores, com valor, duração e limite de atletas.'},
+   {to:'/assinaturas#planos',title:'Planos e pacotes',text:'Criar pacotes para alunos e treinadores (sem valor fixo obrigatório), com duração e limite de atletas.'},
    {to:'/assinaturas#liberacoes',title:'Liberações e assinaturas',text:'Vincular plano, liberar testes e cortesias, renovar ou suspender assinaturas.'},
    {to:'/assinaturas#cobrancas',title:'Cobranças e vencimentos',text:'Consultar assinaturas pendentes, vencidas e próximas de vencer.'},
    {to:'/assinaturas#pagamentos',title:'Pagamentos e recebimentos',text:'Registrar pagamentos confirmados e consultar o histórico financeiro.'},

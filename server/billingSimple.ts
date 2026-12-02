@@ -13,7 +13,7 @@ export function simpleBilling(pool:Pool,admin:RequestHandler){
    if(b.complimentaryUntil&&!validBillingDate(b.complimentaryUntil))throw Error('Data de cortesia inválida.');
    if(b.received&&(!validBillingDate(b.paidOn)||!['pix','cash','transfer','payment_link','courtesy','trial'].includes(b.method)||b.confirmed!==true||(['courtesy','trial'].includes(b.method)&&b.amountCents!==0)))throw Error('Confirme a data, forma e recebimento integral.');
   }catch(e:any){return res.status(400).json({error:e.message});}
-  const hash=createHash('sha256').update(JSON.stringify({userId:b.userId||null,athleteId:b.athleteId||null,planId:b.planId||null,name:b.name.trim(),amount:b.amountCents,duration:b.duration,start:period.start,end:period.end,grace:b.graceDays,required:b.paymentRequired,courtesy:b.complimentaryUntil||null,received:b.received,paidOn:b.received?b.paidOn:null,method:b.received?b.method:null})).digest('hex');
+  const hash=createHash('sha256').update(JSON.stringify({userId:b.userId||null,athleteId:b.athleteId||null,planId:b.planId||null,name:b.name.trim(),amount:b.amountCents,duration:b.duration,start:period.start,end:period.end,grace:b.graceDays,required:b.paymentRequired,courtesy:b.complimentaryUntil||null,received:b.received,paidOn:b.received?b.paidOn:null,method:b.received?b.method:null,...(b.flexiblePrice===true?{flexiblePrice:true}:{})})).digest('hex');
   let c:any;
   try{
    c=await pool.connect();await c.query('BEGIN');
@@ -33,8 +33,13 @@ export function simpleBilling(pool:Pool,admin:RequestHandler){
    if(b.received&&b.paidOn>today)throw Error('A data do recebimento não pode estar no futuro.');
    let template:any;
    if(b.planId){template=(await c.query('SELECT * FROM lb_billing.plans WHERE id=$1 AND NOT archived',[b.planId])).rows[0];if(!template||template.audience!==target.role)throw Error('Selecione um plano compatível com o aluno ou treinador.');}
-   const planId=randomUUID(),subscriptionId=current?.id||randomUUID(),invoiceId=randomUUID();
-   await c.query('INSERT INTO lb_billing.plans(id,name,audience,price_cents,duration_days,grace_days,calendar_months,by_periodization,athlete_limit,deliveries,resources) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',[planId,b.name.trim(),target.role,b.amountCents,period.days,b.graceDays,period.months,b.duration==='periodization',template?.athlete_limit??null,template?.deliveries||'',template?.resources||'']);
+   const isFlexiblePlan=b.flexiblePrice===true;
+   const sameDuration=Boolean(template)&&((b.duration==='periodization'&&Boolean(template.by_periodization))||(period.months!==null&&period.months===(template.calendar_months??null))||(period.months===null&&b.duration!=='periodization'&&!template.by_periodization&&!template.calendar_months&&period.days===template.duration_days));
+   const canReuseTemplate=Boolean(template)&&isFlexiblePlan&&template.price_cents===0&&b.name.trim()===template.name&&sameDuration&&b.graceDays===template.grace_days;
+   const planId=canReuseTemplate?template.id:randomUUID(),subscriptionId=current?.id||randomUUID(),invoiceId=randomUUID();
+   if(!canReuseTemplate){
+    await c.query('INSERT INTO lb_billing.plans(id,name,audience,price_cents,duration_days,grace_days,calendar_months,by_periodization,athlete_limit,deliveries,resources) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',[planId,b.name.trim(),target.role,isFlexiblePlan?0:b.amountCents,period.days,b.graceDays,period.months,b.duration==='periodization',template?.athlete_limit??null,template?.deliveries||'',template?.resources||'']);
+   }
    const hasRegisteredOn=(await c.query("SELECT 1 FROM information_schema.columns WHERE table_schema='lb_billing' AND table_name='subscriptions' AND column_name='registered_on'")).rows.length>0;
    if(current)await c.query('UPDATE lb_billing.subscriptions SET plan_id=$2,payment_required=$3,complimentary_until=$4::date,athlete_id=COALESCE(athlete_id,$5) WHERE id=$1',[subscriptionId,planId,b.paymentRequired,b.complimentaryUntil||null,target.athleteId]);
    else if(hasRegisteredOn)await c.query('INSERT INTO lb_billing.subscriptions(id,user_id,plan_id,payment_required,complimentary_until,athlete_id,registered_on) VALUES($1,$2,$3,$4,$5::date,$6,$7::date)',[subscriptionId,target.userId,planId,b.paymentRequired,b.complimentaryUntil||null,target.athleteId,period.start]);

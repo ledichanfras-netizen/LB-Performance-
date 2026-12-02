@@ -8,7 +8,7 @@ import express from 'express';
 import {PGlite} from '@electric-sql/pglite';
 import {readFile} from 'node:fs/promises';
 import {simpleBilling} from './billingSimple';
-import {billingPeriod,formatBrazilianDate,maskBrazilianDate,parseBrazilianDate} from '../src/utils/billingPeriod';
+import {billingPeriod,formatBrazilianDate,maskBrazilianDate,parseBrazilianDate,parseMoneyToCents} from '../src/utils/billingPeriod';
 import {billingInvoices} from './billingInvoices';
 const sub='11111111-1111-4111-8111-111111111111';
 async function fixture(fn:(url:string,db:PGlite)=>Promise<void>,isAdmin=true){
@@ -210,6 +210,11 @@ test('Brazilian date helpers format, mask and parse DD/MM/YYYY and management en
  assert.equal(parseBrazilianDate('24/12/2026'),'2026-12-24');
  assert.equal(parseBrazilianDate('31/02/2026'),null);
  assert.equal(maskBrazilianDate('24112026'),'24/11/2026');
+ assert.equal(parseMoneyToCents('450,00'),45000);
+ assert.equal(parseMoneyToCents('1.200,50'),120050);
+ assert.equal(parseMoneyToCents('0,00'),0);
+ assert.equal(parseMoneyToCents(''),null);
+ assert.equal(parseMoneyToCents('-10'),null);
 
  await db.exec(await readFile(new URL('./billing-management-schema.sql',import.meta.url),'utf8'));
  await db.exec(await readFile(new URL('./billing-dates-schema.sql',import.meta.url),'utf8'));
@@ -219,3 +224,39 @@ test('Brazilian date helpers format, mask and parse DD/MM/YYYY and management en
  assert.equal(new Date(updated.valid_until).toLocaleDateString('sv-SE',{timeZone:'America/Sao_Paulo'}),'2026-12-24');
 }));
 
+test('non-fixed plans allow per-athlete negotiated prices across enrollment, charge issuance, and receipt confirmation',async()=>fixture(async(url,db)=>{
+ await db.exec(await readFile(new URL('./billing-management-schema.sql',import.meta.url),'utf8'));
+ await db.exec(await readFile(new URL('./billing-dates-schema.sql',import.meta.url),'utf8'));
+ const planRes=await post(url+'/billing/plans',{name:'Treino Individualizado',audience:'athlete',calendarMonths:1,graceDays:3});
+ assert.equal(planRes.status,201,await planRes.clone().text());
+ const flexPlan=await planRes.json();
+ assert.equal(flexPlan.price_cents,0);
+ assert.equal(flexPlan.calendar_months,1);
+
+ const today=new Date().toLocaleDateString('sv-SE',{timeZone:'America/Sao_Paulo'});
+ const enrollRes=await post(url+'/simple',{
+  athleteId:'offline-a',planId:flexPlan.id,name:'Treino Individualizado',duration:'monthly',
+  startOn:'2026-01-01',amountCents:35000,flexiblePrice:true,graceDays:3,paymentRequired:false,
+  received:true,paidOn:'2026-01-01',method:'pix',confirmed:true,requestId:'flex-enroll-request-001'
+ });
+ assert.equal(enrollRes.status,201,await enrollRes.clone().text());
+ const subRow=(await db.query("SELECT * FROM lb_billing.subscriptions WHERE athlete_id='offline-a'")).rows[0];
+ assert.equal(subRow.plan_id,flexPlan.id);
+
+ const issueRes=await post(`${url}/${subRow.id}/issue`,{amountCents:48000});
+ assert.equal(issueRes.status,201,await issueRes.clone().text());
+ const nextInvoice=await issueRes.json();
+ assert.equal(nextInvoice.amount_cents,48000);
+
+ // Courtesy cannot be confirmed with non-zero negotiated amount
+ assert.equal((await post(`${url}/${nextInvoice.id}/receive`,{paidOn:today,method:'courtesy',note:'Tentativa inválida',confirmed:true,amountCents:42000})).status,400);
+
+ // Adjust negotiated amount at receipt time
+ const receiveRes=await post(`${url}/${nextInvoice.id}/receive`,{paidOn:today,method:'pix',note:'Ajuste combinado por treinos',confirmed:true,amountCents:42000});
+ assert.equal(receiveRes.status,200,await receiveRes.clone().text());
+ const paidInvoice=(await db.query('SELECT amount_cents,status FROM lb_billing.invoices WHERE id=$1',[nextInvoice.id])).rows[0];
+ assert.equal(paidInvoice.status,'paid');
+ assert.equal(paidInvoice.amount_cents,42000);
+ const entry=(await db.query('SELECT amount_cents FROM lb_billing.entries WHERE request_id=$1',['invoice-'+nextInvoice.id])).rows[0];
+ assert.equal(entry.amount_cents,42000);
+}));

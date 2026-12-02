@@ -39,4 +39,15 @@ export function maskBrazilianDate(raw:string){
  if(digits.length<=4)return `${digits.slice(0,2)}/${digits.slice(2)}`;
  return `${digits.slice(0,2)}/${digits.slice(2,4)}/${digits.slice(4)}`;
 }
-
+export function parseMoneyToCents(raw:unknown):number|null{
+ if(typeof raw!=='string')return null;
+ const cleaned=raw.trim().replace(/\s|R\$/gi,'');
+ if(!cleaned)return null;
+ let normalized=cleaned;
+ if(cleaned.includes(',')){normalized=cleaned.replace(/\./g,'').replace(',','.');}
+ else if(/^\d{1,3}(\.\d{3})+$/.test(cleaned)){normalized=cleaned.replace(/\./g,'');}
+ if(!/^\d+(\.\d{1,2})?$/.test(normalized))return null;
+ const cents=Math.round(Number(normalized)*100);
+ if(!Number.isSafeInteger(cents)||cents<0||cents>100000000)return null;
+ return cents;
+}
