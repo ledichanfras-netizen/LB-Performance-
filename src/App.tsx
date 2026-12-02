@@ -3945,9 +3945,9 @@ const EliteHubApp: FC<{
                                 }}
                                 className={`flex flex-col border-l-4 md:border-l-8 transition-all hover:scale-[1.02] hover:shadow-lg ${w.status === "missed" && user.role !== "coach" ? "cursor-default" : "cursor-pointer"} relative group overflow-hidden ${w.status === "completed" ? "border-emerald-500 opacity-95 hover:opacity-100 duration-200" : w.status === "missed" ? "border-amber-500/80 opacity-95 hover:opacity-100 duration-200" : "border-brand-primary"}`}
                               >
-                                <div className="flex flex-col mb-5 w-full">
+                                <div className="flex flex-col mb-4 w-full">
                                   {/* Metadata Header Badges */}
-                                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3 w-full">
+                                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5 w-full">
                                     <div className="flex flex-wrap items-center gap-2 min-w-0">
                                       <span className="text-[9px] md:text-[10px] font-black bg-slate-900/90 text-slate-300 px-2.5 py-1 rounded-lg uppercase tracking-wider border border-slate-800">
                                         {w.phase}
@@ -3998,13 +3998,13 @@ const EliteHubApp: FC<{
                                     </span>
                                   </div>
 
-                                  {/* Workout Name & Action Buttons Row */}
-                                  <div className="flex items-start justify-between gap-2 w-full mt-1">
-                                    <h5 className="text-xl md:text-2xl font-black uppercase italic text-brand-primary leading-tight tracking-tight drop-shadow-[0_0_8px_rgba(75,222,5,0.3)] break-words min-w-0 flex-1">
+                                  {/* Full-width Workout Name & Action Buttons Below */}
+                                  <div className="flex flex-col gap-2.5 w-full mt-1">
+                                    <h5 className="w-full text-lg sm:text-xl font-black uppercase italic text-brand-primary leading-snug tracking-tight drop-shadow-[0_0_8px_rgba(75,222,5,0.3)] [overflow-wrap:break-word]">
                                       {w.name}
                                     </h5>
                                     {user.role === "coach" && (
-                                      <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+                                      <div className="flex flex-wrap items-center justify-end gap-1.5 w-full" onClick={(e) => e.stopPropagation()}>
                                         {(w.status === "planned" || w.status === "in_progress") && (
                                           <button
                                             onClick={(e) => {
@@ -4100,7 +4100,7 @@ const EliteHubApp: FC<{
                                   </div>
                                 </div>
 
-                                <div className="mb-6 flex-grow">
+                                <div className="mb-5 flex-grow">
                                   <div className="flex items-center justify-between mb-2">
                                     <p className="text-[10px] md:text-[11px] font-black text-slate-400 uppercase tracking-[0.2em]">
                                       Exercícios na Ordem ({(w.exercises || []).length})
@@ -4109,7 +4109,7 @@ const EliteHubApp: FC<{
                                       Sequência
                                     </span>
                                   </div>
-                                  <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1 no-scrollbar">
+                                  <div className="space-y-1.5">
                                     {(() => {
                                       const exsList = Array.isArray(w.exercises) ? [...w.exercises] : [];
                                       const sorted = orderedExercises(exsList);
