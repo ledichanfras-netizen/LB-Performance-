@@ -2599,6 +2599,21 @@ body.light-theme .billing-page :is([class*="text-green-"],[class*="text-emerald-
 body.light-theme .billing-page [class*="text-red-"] { color:#a32b36!important; }
 body.light-theme .billing-page button[class*="bg-green-"] { background:#087c53!important; color:#fff!important; }
 @media(max-width:600px){ .billing-page .billing-summary { grid-template-columns:1fr; } .billing-page .billing-summary>div { display:flex; align-items:center; justify-content:space-between; padding:16px; } .billing-page .billing-actions>button { flex:1 1 160px; } }
+.billing-modal-backdrop { position:fixed; inset:0; z-index:2250; background:rgba(2,6,23,.76); backdrop-filter:blur(4px); display:flex; align-items:center; justify-content:center; padding:max(12px,env(safe-area-inset-top)) 12px max(12px,env(safe-area-inset-bottom)); overflow-y:auto; overscroll-behavior:contain; }
+.billing-modal-card { width:100%; max-width:620px; max-height:calc(100dvh - 24px); overflow-y:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; background:#1e293b; color:#f1f5f9; border:1px solid #475569; border-radius:20px; padding:20px; box-shadow:0 24px 60px rgba(0,0,0,.6); }
+.billing-modal-header { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; padding-bottom:12px; margin-bottom:14px; border-bottom:1px solid #475569; }
+.billing-modal-close { min-width:40px; min-height:40px; border-radius:10px; border:1px solid #64748b; background:transparent; color:inherit; font-weight:800; font-size:18px; line-height:1; display:inline-flex; align-items:center; justify-content:center; cursor:pointer; flex-shrink:0; }
+.billing-modal-close:hover { background:rgba(148,163,184,.16); }
+.billing-alert { background:#450a0a; border:1px solid #f87171; color:#fecaca; border-radius:12px; padding:12px 14px; font-size:14px; font-weight:600; }
+body.light-theme .billing-modal-backdrop { background:rgba(15,23,42,.55); }
+body.light-theme .billing-modal-card { background:#fff!important; color:#172e23!important; border:1px solid #cbd5e1!important; box-shadow:0 24px 60px rgba(15,23,42,.22); }
+body.light-theme .billing-modal-header { border-bottom-color:#dbe7df; }
+body.light-theme .billing-modal-close { border-color:#cbd5e1; color:#172e23!important; }
+body.light-theme .billing-modal-close:hover { background:#f1f5f9; }
+body.light-theme .billing-modal-card .border-slate-600 { border-color:#dbe7df!important; }
+body.light-theme .billing-modal-card [class*="text-amber-"] { color:#92400e!important; }
+body.light-theme .billing-alert { background:#fef2f2; border-color:#fca5a5; color:#991b1b!important; }
+@media(max-width:600px){ .billing-modal-card { padding:16px; border-radius:16px; } }
 
 /* The report canvas is A4 on every device: use paper columns, not phone breakpoints. */
 .lb-a4-content { display:flex; flex-direction:column; gap:12px; justify-content:space-between; }
