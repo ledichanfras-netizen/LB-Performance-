@@ -17,6 +17,17 @@ export function billingPeriod(start:string,duration:BillingDuration,end?:string)
  if(days>366)throw Error('O período deve ter até 366 dias.');
  return {start,end:finish,days,months:durationMonths[duration]||null};
 }
+export function suggestDueDate(start:string,duration:BillingDuration):string{
+ if(!validBillingDate(start))return '';
+ const months=durationMonths[duration];
+ if(!months)return '';
+ const d=new Date(start+'T12:00:00Z'),anchor=d.getUTCDate();
+ d.setUTCDate(1);
+ d.setUTCMonth(d.getUTCMonth()+months);
+ const last=new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,0)).getUTCDate();
+ d.setUTCDate(Math.min(anchor,last));
+ return d.toISOString().slice(0,10);
+}
 export function formatBrazilianDate(v:string|null|undefined){
  if(!v)return '';
  const iso=v.length===10?v:new Date(v).toLocaleDateString('sv-SE',{timeZone:'America/Sao_Paulo'});

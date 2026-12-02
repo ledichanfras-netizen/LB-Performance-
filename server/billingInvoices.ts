@@ -39,8 +39,18 @@ export function billingInvoices(pool:Pool,admin:RequestHandler){
     if(!sub)throw Error('NOT_FOUND');
     if(b.amountCents!==undefined&&(!Number.isSafeInteger(b.amountCents)||b.amountCents<0||b.amountCents>2147483647))throw Error('PAYMENT');
     if(b.durationDays!==undefined&&(!Number.isInteger(b.durationDays)||b.durationDays<1||b.durationDays>366))throw Error('PAYMENT');
+    if(b.periodStart!==undefined&&!validDate(b.periodStart))throw Error('PAYMENT');
+    if(b.periodEnd!==undefined&&!validDate(b.periodEnd))throw Error('PAYMENT');
     const pending=(await c.query("SELECT * FROM lb_billing.invoices WHERE subscription_id=$1 AND status='pending'",[id])).rows[0];
     if(pending){await c.query('COMMIT');return res.json(pending);}
+    if(b.periodStart&&b.periodEnd){
+     if(b.periodEnd<b.periodStart)throw Error('PAYMENT');
+     const days=Math.round((Date.parse(b.periodEnd+'T12:00:00Z')-Date.parse(b.periodStart+'T12:00:00Z'))/86400000)+1;
+     if(days>366)throw Error('PAYMENT');
+     const dueOn=b.dueOn&&validDate(b.dueOn)?b.dueOn:b.periodEnd;
+     const row=(await c.query('INSERT INTO lb_billing.invoices(id,subscription_id,plan_name,amount_cents,period_start,period_end,due_on,created_by) VALUES($1,$2,$3,$4,$5::date,$6::date,$7::date,$8) RETURNING *',[randomUUID(),id,sub.name,b.amountCents??sub.price_cents,b.periodStart,b.periodEnd,dueOn,req.user.id])).rows[0];
+     await c.query('COMMIT');return res.status(201).json(row);
+    }
     if(sub.by_periodization)throw Error('PERIODIZATION');
     if(sub.calendar_months&&b.durationDays===undefined){
      const dates=(await c.query("SELECT COALESCE(($1::timestamptz AT TIME ZONE 'America/Sao_Paulo')::date+1,$2::date,(now() AT TIME ZONE 'America/Sao_Paulo')::date)::text AS start",[sub.valid_until,sub.registered_on_text||null])).rows[0];
@@ -63,6 +73,13 @@ export function billingInvoices(pool:Pool,admin:RequestHandler){
     await c.query("UPDATE lb_billing.invoices SET status='cancelled',note=$2 WHERE id=$1",[id,b.note.trim()]);
    }else{
     if(b.amountCents!==undefined&&(!Number.isSafeInteger(b.amountCents)||b.amountCents<0||b.amountCents>2147483647))throw Error('PAYMENT');
+    let finalPeriodEnd=invoice.period_end;
+    if(b.periodEnd!==undefined&&b.periodEnd!==null&&b.periodEnd!==''){
+     if(!validDate(b.periodEnd)||b.periodEnd<invoice.period_start)throw Error('PAYMENT');
+     const days=Math.round((Date.parse(b.periodEnd+'T12:00:00Z')-Date.parse(invoice.period_start+'T12:00:00Z'))/86400000)+1;
+     if(days>366)throw Error('PAYMENT');
+     finalPeriodEnd=b.periodEnd;
+    }
     const finalAmountCents=b.amountCents!==undefined?b.amountCents:invoice.amount_cents;
     const today=(await c.query("SELECT (now() AT TIME ZONE 'America/Sao_Paulo')::date::text AS day")).rows[0].day;
     if(b.paidOn>today||(['courtesy','trial'].includes(b.method)&&finalAmountCents!==0))throw Error('PAYMENT');
@@ -72,9 +89,9 @@ export function billingInvoices(pool:Pool,admin:RequestHandler){
     if(sub.valid_until&&new Date(sub.valid_until).getTime()>=Date.now()){const last=new Date(sub.valid_until).toLocaleDateString('sv-SE',{timeZone:'America/Sao_Paulo'});if(invoice.period_start!==shiftBillingDate(last,1))throw Error('OVERLAP');}
     const entryId=randomUUID();
     await c.query(`INSERT INTO lb_billing.entries(id,request_id,subscription_id,kind,amount_cents,method,reason,recorded_by,valid_until,effective_on)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,(($9::date+1)::timestamp AT TIME ZONE 'America/Sao_Paulo')-interval '1 millisecond',$10::date)`,[entryId,'invoice-'+id,invoice.subscription_id,['courtesy','trial'].includes(b.method)?'grant':'payment',finalAmountCents,b.method,b.note.trim()||'Recebimento confirmado',req.user.id,invoice.period_end,b.paidOn]);
-    await c.query("UPDATE lb_billing.subscriptions SET access_start=CASE WHEN valid_until>=now() THEN COALESCE(access_start,(now() AT TIME ZONE 'America/Sao_Paulo')::date) ELSE $3::date END,valid_until=(($2::date+1)::timestamp AT TIME ZONE 'America/Sao_Paulo')-interval '1 millisecond',suspended=false,renewal_cancelled=false WHERE id=$1",[invoice.subscription_id,invoice.period_end,invoice.period_start]);
-    await c.query("UPDATE lb_billing.invoices SET status='paid',paid_on=$2::date,method=$3,note=$4,entry_id=$5,amount_cents=$6 WHERE id=$1",[id,b.paidOn,b.method,b.note.trim(),entryId,finalAmountCents]);
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,(($9::date+1)::timestamp AT TIME ZONE 'America/Sao_Paulo')-interval '1 millisecond',$10::date)`,[entryId,'invoice-'+id,invoice.subscription_id,['courtesy','trial'].includes(b.method)?'grant':'payment',finalAmountCents,b.method,b.note.trim()||'Recebimento confirmado',req.user.id,finalPeriodEnd,b.paidOn]);
+    await c.query("UPDATE lb_billing.subscriptions SET access_start=CASE WHEN valid_until>=now() THEN COALESCE(access_start,(now() AT TIME ZONE 'America/Sao_Paulo')::date) ELSE $3::date END,valid_until=(($2::date+1)::timestamp AT TIME ZONE 'America/Sao_Paulo')-interval '1 millisecond',suspended=false,renewal_cancelled=false WHERE id=$1",[invoice.subscription_id,finalPeriodEnd,invoice.period_start]);
+    await c.query("UPDATE lb_billing.invoices SET status='paid',paid_on=$2::date,method=$3,note=$4,entry_id=$5,amount_cents=$6,period_end=$7::date WHERE id=$1",[id,b.paidOn,b.method,b.note.trim(),entryId,finalAmountCents,finalPeriodEnd]);
     const auditDetail=finalAmountCents!==invoice.amount_cents?`valor ajustado de ${invoice.amount_cents} para ${finalAmountCents}; ${b.note.trim()||'Recebimento confirmado'}`:(b.note.trim()||'Recebimento confirmado');
     await c.query('INSERT INTO lb_billing.audit_events(id,subscription_id,action,reason,actor_id) VALUES($1,$2,$3,$4,$5)',[randomUUID(),invoice.subscription_id,'invoice-'+action,`${id}: ${auditDetail}`,req.user.id]);
     await c.query('COMMIT');return res.json({confirmed:true});

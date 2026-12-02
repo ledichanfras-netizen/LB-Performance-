@@ -8,7 +8,7 @@ import express from 'express';
 import {PGlite} from '@electric-sql/pglite';
 import {readFile} from 'node:fs/promises';
 import {simpleBilling} from './billingSimple';
-import {billingPeriod,formatBrazilianDate,maskBrazilianDate,parseBrazilianDate,parseMoneyToCents} from '../src/utils/billingPeriod';
+import {billingPeriod,formatBrazilianDate,maskBrazilianDate,parseBrazilianDate,parseMoneyToCents,suggestDueDate} from '../src/utils/billingPeriod';
 import {billingInvoices} from './billingInvoices';
 const sub='11111111-1111-4111-8111-111111111111';
 async function fixture(fn:(url:string,db:PGlite)=>Promise<void>,isAdmin=true){
@@ -260,3 +260,51 @@ test('non-fixed plans allow per-athlete negotiated prices across enrollment, cha
  const entry=(await db.query('SELECT amount_cents FROM lb_billing.entries WHERE request_id=$1',['invoice-'+nextInvoice.id])).rows[0];
  assert.equal(entry.amount_cents,42000);
 }));
+
+test('separate start, due and receipt dates work end-to-end and invoice-linked entry dates can be edited',async()=>fixture(async(url,db)=>{
+ await db.exec(await readFile(new URL('./billing-management-schema.sql',import.meta.url),'utf8'));
+ await db.exec(await readFile(new URL('./billing-dates-schema.sql',import.meta.url),'utf8'));
+ assert.equal(suggestDueDate('2026-11-10','monthly'),'2026-12-10');
+ assert.equal(suggestDueDate('2026-01-31','monthly'),'2026-02-28');
+
+ const enrollRes=await post(url+'/simple',{
+  athleteId:'offline-a',name:'Treino 10/11',duration:'monthly',
+  startOn:'2026-11-10',endOn:'2026-12-10',amountCents:35000,flexiblePrice:true,graceDays:3,
+  paymentRequired:false,received:true,paidOn:'2026-11-20',method:'pix',confirmed:true,
+  requestId:'split-dates-request-001'
+ });
+ assert.equal(enrollRes.status,201,await enrollRes.clone().text());
+
+ const subRow=(await db.query("SELECT id,valid_until,registered_on::text AS registered_on FROM lb_billing.subscriptions WHERE athlete_id='offline-a'")).rows[0];
+ assert.equal(subRow.registered_on,'2026-11-10');
+ assert.equal(new Date(subRow.valid_until).toLocaleDateString('sv-SE',{timeZone:'America/Sao_Paulo'}),'2026-12-10');
+
+ const entriesList=await (await fetch(url+'/billing/entries')).json();
+ assert.equal(entriesList.length,1);
+ assert.equal(entriesList[0].audience,'athlete');
+ assert.equal(entriesList[0].plan_name,'Treino 10/11');
+ assert.equal(entriesList[0].effective_on_iso,'2026-11-20');
+
+ const editRes=await post(`${url}/billing/manage/entries/${entriesList[0].id}/edit`,{
+  date:'22/11/2026',amountCents:38000,method:'transfer',reason:'Ajuste de data e valor recebido'
+ });
+ assert.equal(editRes.status,200,await editRes.clone().text());
+
+ const updatedEntry=(await db.query('SELECT effective_on::text AS effective_on,amount_cents,method FROM lb_billing.entries WHERE id=$1',[entriesList[0].id])).rows[0];
+ assert.equal(updatedEntry.effective_on,'2026-11-22');
+ assert.equal(updatedEntry.amount_cents,38000);
+ assert.equal(updatedEntry.method,'transfer');
+
+ const updatedInv=(await db.query('SELECT paid_on::text AS paid_on,amount_cents,method FROM lb_billing.invoices WHERE entry_id=$1',[entriesList[0].id])).rows[0];
+ assert.equal(updatedInv.paid_on,'2026-11-22');
+ assert.equal(updatedInv.amount_cents,38000);
+ assert.equal(updatedInv.method,'transfer');
+
+ const issueCustom=await post(`${url}/${subRow.id}/issue`,{periodStart:'2026-12-11',periodEnd:'2027-01-10',dueOn:'2027-01-10',amountCents:40000});
+ assert.equal(issueCustom.status,201,await issueCustom.clone().text());
+ const issued=await issueCustom.json();
+ assert.equal(issued.period_start.slice(0,10),'2026-12-11');
+ assert.equal(issued.period_end.slice(0,10),'2027-01-10');
+ assert.equal(issued.amount_cents,40000);
+}));
+

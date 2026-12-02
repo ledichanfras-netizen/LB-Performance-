@@ -10,14 +10,18 @@ export function billingManagement(pool:Pool,admin:RequestHandler){
   if(!table || !['edit','remove','date'].includes(action) || !/^[a-f0-9-]{36}$/i.test(id) || typeof b.reason!=='string' || !b.reason.trim() || b.reason.length>500)return res.status(400).json({error:'Informe o motivo da alteração.'});
   const c=await pool.connect();try{await c.query('BEGIN');
    const old=(await c.query(`SELECT * FROM lb_billing.${table} WHERE id=$1 FOR UPDATE`,[id])).rows[0];if(!old)throw Error('Registro não encontrado.');
-   if(entity==='entries'&&String(old.request_id||'').startsWith('invoice-'))throw Error('Lançamentos do provedor ou de cobranças emitidas preservam o comprovante original.');
+   if(entity==='entries'&&old.source==='provider')throw Error('Lançamentos do provedor preservam o comprovante original.');
+   const hasInvoices=(await c.query("SELECT to_regclass('lb_billing.invoices') IS NOT NULL AS exists")).rows[0].exists;
    let after;
    if(action==='date'){
     const parsedDate=parseBrazilianDate(b.date);
     if(!['entries','subscriptions'].includes(entity)||!parsedDate)throw Error('Data inválida.');
-    if(entity==='entries'&&(old.voided_at||old.source!=='manual'))throw Error('Lançamentos do provedor ou cancelados não podem ter a data alterada.');
+    if(entity==='entries'&&old.voided_at)throw Error('Lançamentos cancelados não podem ter a data alterada.');
     const column=entity==='entries'?'effective_on':'registered_on';
     after=(await c.query(`UPDATE lb_billing.${table} SET ${column}=$2::date WHERE id=$1 RETURNING *`,[id,parsedDate])).rows[0];
+    if(entity==='entries'&&hasInvoices){
+     await c.query('UPDATE lb_billing.invoices SET paid_on=$2::date WHERE entry_id=$1',[id,parsedDate]);
+    }
    }else if(entity==='plans'){
     if(action==='remove'){
      // Archive rather than delete: existing contracts retain their plan reference.
@@ -33,11 +37,20 @@ export function billingManagement(pool:Pool,admin:RequestHandler){
     }
    }else if(entity==='entries'){
     if(old.voided_at)throw Error('Este lançamento já foi cancelado.');
-    if(old.source!=='manual')throw Error('Lançamentos do provedor devem ser tratados na integração de pagamentos.');
-    if(action==='remove')after=(await c.query('UPDATE lb_billing.entries SET voided_at=now() WHERE id=$1 RETURNING *',[id])).rows[0];
-    else{
+    if(action==='remove'){
+     after=(await c.query('UPDATE lb_billing.entries SET voided_at=now() WHERE id=$1 RETURNING *',[id])).rows[0];
+     if(hasInvoices){
+      await c.query("UPDATE lb_billing.invoices SET status='cancelled',note=TRIM(BOTH FROM COALESCE(note,'')||' [Cancelado: '||$2||']') WHERE entry_id=$1",[id,b.reason.trim()]);
+     }
+    }else{
+     const rawEditDate=b.date!==undefined?b.date:b.effectiveOn;
+     const parsedEditDate=rawEditDate!==undefined&&rawEditDate!==null&&rawEditDate!==''?parseBrazilianDate(rawEditDate):null;
+     if(rawEditDate!==undefined&&rawEditDate!==null&&rawEditDate!==''&&!parsedEditDate)throw Error('Data do lançamento inválida.');
      if(!Number.isSafeInteger(b.amountCents)||b.amountCents<0||!['pix','cash','transfer','payment_link','courtesy','trial'].includes(b.method)||(old.kind==='grant'? !['courtesy','trial'].includes(b.method)||b.amountCents!==0 : ['courtesy','trial'].includes(b.method)))throw Error('Valor ou forma de pagamento inválidos.');
-     after=(await c.query('UPDATE lb_billing.entries SET amount_cents=$2,method=$3,reason=$4 WHERE id=$1 RETURNING *',[id,b.amountCents,b.method,b.reason.trim()])).rows[0];
+     after=(await c.query('UPDATE lb_billing.entries SET amount_cents=$2,method=$3,reason=$4,effective_on=COALESCE($5::date,effective_on) WHERE id=$1 RETURNING *',[id,b.amountCents,b.method,b.reason.trim(),parsedEditDate])).rows[0];
+     if(hasInvoices){
+      await c.query('UPDATE lb_billing.invoices SET amount_cents=$2,method=$3,note=$4,paid_on=COALESCE($5::date,paid_on) WHERE entry_id=$1',[id,b.amountCents,b.method,b.reason.trim(),parsedEditDate]);
+     }
     }
    }else{
     if(action==='remove')after=(await c.query('UPDATE lb_billing.subscriptions SET suspended=true,renewal_cancelled=true WHERE id=$1 RETURNING *',[id])).rows[0];

@@ -2,13 +2,20 @@ import {resolveBillingSubject} from './billingIdentities';
 import {Router,RequestHandler} from 'express';
 import type {Pool} from 'pg';
 import {randomUUID,createHash} from 'node:crypto';
-import {billingPeriod,validBillingDate,shiftBillingDate} from '../src/utils/billingPeriod';
+import {billingPeriod,billingDurations,durationMonths,BillingDuration,validBillingDate,shiftBillingDate} from '../src/utils/billingPeriod';
 export function simpleBilling(pool:Pool,admin:RequestHandler){
  const router=Router();
  router.post('/',admin,async(req:any,res)=>{
   const b=req.body;let period:ReturnType<typeof billingPeriod>;
   try{
-   period=billingPeriod(b.startOn,b.duration,b.endOn);
+   if(typeof b.endOn==='string'&&b.endOn.trim()&&b.duration!=='periodization'){
+    if(!validBillingDate(b.startOn)||!validBillingDate(b.endOn)||!Object.hasOwn(billingDurations,b.duration)||b.endOn<b.startOn)throw Error('Informe o início e a data de vencimento do plano válidos.');
+    const days=Math.round((Date.parse(b.endOn+'T12:00:00Z')-Date.parse(b.startOn+'T12:00:00Z'))/86400000)+1;
+    if(days>366)throw Error('O período deve ter até 366 dias.');
+    period={start:b.startOn,end:b.endOn,days,months:durationMonths[b.duration as BillingDuration]||null};
+   }else{
+    period=billingPeriod(b.startOn,b.duration,b.endOn);
+   }
    if((!b.userId&&!b.athleteId)||(b.userId!==undefined&&(typeof b.userId!=='string'||!b.userId))||(b.athleteId!==undefined&&(typeof b.athleteId!=='string'||!b.athleteId))||typeof b.name!=='string'||!b.name.trim()||b.name.length>100||!Number.isSafeInteger(b.amountCents)||b.amountCents<0||b.amountCents>100000000||!Number.isInteger(b.graceDays)||b.graceDays<0||b.graceDays>30||typeof b.paymentRequired!=='boolean'||typeof b.received!=='boolean'||typeof b.requestId!=='string'||!/^[a-zA-Z0-9-]{16,80}$/.test(b.requestId))throw Error('Confira aluno, plano, valor e tolerância.');
    if(b.complimentaryUntil&&!validBillingDate(b.complimentaryUntil))throw Error('Data de cortesia inválida.');
    if(b.received&&(!validBillingDate(b.paidOn)||!['pix','cash','transfer','payment_link','courtesy','trial'].includes(b.method)||b.confirmed!==true||(['courtesy','trial'].includes(b.method)&&b.amountCents!==0)))throw Error('Confirme a data, forma e recebimento integral.');

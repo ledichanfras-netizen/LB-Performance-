@@ -61,7 +61,7 @@ export function billingRouter(pool: Pool, authenticate: RequestHandler) {
     res.json({ admin: req.billingAdmin, enforcementEnabled: process.env.BILLING_ENFORCE==='true', subscriptions: subscriptions.rows, plans: plans.rows, users });
   }));
   router.get('/entries', run(async (req:any,res:any)=>{
-    const {rows}=await pool.query(`SELECT e.*,COALESCE(a.name,u.username,'Aluno') AS username FROM lb_billing.entries e JOIN lb_billing.subscriptions s ON s.id=e.subscription_id LEFT JOIN users u ON u.id=s.user_id LEFT JOIN public.athletes a ON a.id=COALESCE(s.athlete_id,u.athlete_id) WHERE ($1::boolean OR ${billingOwn()}) ORDER BY e.created_at DESC LIMIT 200`,[req.billingAdmin,req.user.id]);res.json(rows);
+    const {rows}=await pool.query(`SELECT e.*,e.effective_on::text AS effective_on_iso,p.name AS plan_name,CASE WHEN s.athlete_id IS NOT NULL THEN 'athlete' ELSE COALESCE(u.role,p.audience,'athlete') END AS audience,COALESCE(a.name,u.username,'Aluno') AS username FROM lb_billing.entries e JOIN lb_billing.subscriptions s ON s.id=e.subscription_id LEFT JOIN lb_billing.plans p ON p.id=s.plan_id LEFT JOIN users u ON u.id=s.user_id LEFT JOIN public.athletes a ON a.id=COALESCE(s.athlete_id,u.athlete_id) WHERE ($1::boolean OR ${billingOwn()}) ORDER BY COALESCE(e.effective_on,(e.created_at AT TIME ZONE 'America/Sao_Paulo')::date) DESC, e.created_at DESC LIMIT 500`,[req.billingAdmin,req.user.id]);res.json(rows);
   }));
   router.post('/subscriptions/:id/action',admin,run(async(req:any,res:any)=>{
     const {action,reason}=req.body;
