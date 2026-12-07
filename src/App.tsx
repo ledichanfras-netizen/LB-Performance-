@@ -27,16 +27,13 @@ import ComprehensiveReassessmentReport from "./components/ComprehensiveReassessm
 import { WorkoutCyclesSummary } from "./components/WorkoutCyclesSummary";
 import { MarkMissedWorkoutModal } from "./components/MarkMissedWorkoutModal";
 import { orderedExercises } from "./utils/exerciseOrder";
+import BodyPainMap from "./components/BodyPainMap";
 import {
-  SORENESS_BODY_REGIONS,
   SORENESS_PAIN_TYPE_META,
-  SORENESS_SIDE_OPTIONS,
-  formatSorenessRegionLabel,
   formatSorenessSummary,
   normalizeSorenessRegions,
   normalizeSorenessType,
   type SorenessPainType,
-  type SorenessSide,
 } from "./utils/wellnessSoreness";
 import {
   buildTriageReminderMessage,
@@ -6271,8 +6268,7 @@ const DashboardView: FC<{
                           </>
                         )}
                         <span>Dor: {w.soreness !== undefined ? `${w.soreness}/10` : '--'}</span>
-                        <span>Estresse: {w.stress !== undefined ? `${w.stress}/10` : '--'}</span>
-                        <span>Carga Cog: {w.cognitiveLoad !== undefined ? `${w.cognitiveLoad}/10` : '--'}</span>
+                        <span>Estresse / Carga Mental: {w.stress !== undefined ? `${w.stress}/10` : w.cognitiveLoad !== undefined ? `${w.cognitiveLoad}/10` : '--'}</span>
                       </div>
                       <div className="flex gap-1.5 border-l border-slate-850 pl-3">
                         <button
@@ -6537,8 +6533,7 @@ const DashboardView: FC<{
                     { label: "Durabilidade Sono", val: latestWellness ? Math.min(100, Math.max(0, Math.round((latestWellness.sleep / 8) * 100))) : 0 },
                     { label: "Disposição / Ausência Fadiga", val: latestWellness ? Math.min(100, Math.max(0, Math.round((10 - latestWellness.fatigue) * 10))) : 0 },
                     { label: "Ausência Dor Muscular", val: latestWellness ? Math.min(100, Math.max(0, Math.round((10 - latestWellness.soreness) * 10))) : 0 },
-                    { label: "Ausência de Estresse Psicológico", val: latestWellness ? Math.min(100, Math.max(0, Math.round((10 - latestWellness.stress) * 10))) : 0 },
-                    { label: "Ausência de Fadiga Cognitiva", val: latestWellness ? Math.min(100, Math.max(0, Math.round((10 - (latestWellness.cognitiveLoad !== undefined ? latestWellness.cognitiveLoad : 3)) * 10))) : 0 },
+                    { label: "Equilíbrio / Ausência Estresse Mental", val: latestWellness ? Math.min(100, Math.max(0, Math.round((10 - (latestWellness.stress ?? latestWellness.cognitiveLoad ?? 0)) * 10))) : 0 },
                     { label: "Humor / Bem-estar Geral", val: latestWellness ? Math.min(100, Math.max(0, Math.round(latestWellness.mood * 10))) : 0 }
                   ].map((s, idx) => (
                     <div key={idx} className="space-y-1">
@@ -15661,7 +15656,6 @@ const WellnessForm: FC<{
   const [sorenessType, setSorenessType] = useState<SorenessPainType | undefined>(() =>
     normalizeSorenessType(initialData?.sorenessType),
   );
-  const [sorenessSide, setSorenessSide] = useState<SorenessSide>("Bilateral");
   const [sorenessRegions, setSorenessRegions] = useState<string[]>(() =>
     normalizeSorenessRegions(initialData?.sorenessRegions),
   );
@@ -15714,8 +15708,8 @@ const WellnessForm: FC<{
     },
     {
       key: "stress",
-      label: "TENSÃO MENTAL (ESTRESSE)",
-      desc: "Estresse psicológico e ansiedade (preocupações pessoais, ansiedade ou agitação emocional).",
+      label: "ESTRESSE / CARGA MENTAL",
+      desc: "Tensão emocional, ansiedade, preocupações, cansaço intelectual (estudos, trabalho) ou foco prolongado no dia.",
       inverse: true,
     },
     {
@@ -16118,98 +16112,11 @@ const WellnessForm: FC<{
                   </div>
                 </div>
 
-                <div className="space-y-3 pt-3 border-t border-slate-800/80">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <label className="text-[10px] font-black text-white uppercase tracking-widest">
-                      Parte(s) do Corpo com Dor
-                    </label>
-                    <div className="inline-flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-xl p-1 w-fit">
-                      {SORENESS_SIDE_OPTIONS.map((opt) => (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          onClick={() => setSorenessSide(opt.value)}
-                          className={`px-2.5 py-1 rounded-lg text-[9px] font-black uppercase transition-all ${
-                            sorenessSide === opt.value
-                              ? "bg-[#39FF14] text-slate-950 shadow-sm"
-                              : "text-slate-400 hover:text-white"
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {sorenessRegions.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 p-2.5 rounded-2xl bg-slate-900/90 border border-slate-800">
-                      {sorenessRegions.map((item) => (
-                        <button
-                          key={item}
-                          type="button"
-                          onClick={() =>
-                            setSorenessRegions((prev) => prev.filter((r) => r !== item))
-                          }
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-black border transition-all ${
-                            sorenessType === "symptom"
-                              ? "bg-rose-500/20 border-rose-500/40 text-rose-200 hover:bg-rose-500/30"
-                              : "bg-emerald-500/15 border-emerald-500/35 text-emerald-200 hover:bg-emerald-500/25"
-                          }`}
-                        >
-                          <span>{item}</span>
-                          <span className="text-xs leading-none opacity-80">×</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {(["Inferiores", "Tronco", "Superiores"] as const).map((group) => {
-                    const groupItems = SORENESS_BODY_REGIONS.filter(
-                      (reg) => reg.category === group,
-                    );
-                    return (
-                      <div key={group} className="space-y-1.5">
-                        <span className="text-[9px] font-black text-slate-500 uppercase tracking-widest block px-0.5">
-                          {group}
-                        </span>
-                        <div className="flex flex-wrap gap-1.5">
-                          {groupItems.map((reg) => {
-                            const formatted = formatSorenessRegionLabel(reg, sorenessSide);
-                            const isSelected = sorenessRegions.includes(formatted);
-                            const hasAnySide = sorenessRegions.some((r) =>
-                              r === reg.label || r.startsWith(`${reg.label} (`),
-                            );
-                            return (
-                              <button
-                                key={reg.id}
-                                type="button"
-                                onClick={() => {
-                                  setSorenessRegions((prev) =>
-                                    prev.includes(formatted)
-                                      ? prev.filter((r) => r !== formatted)
-                                      : [...prev, formatted],
-                                  );
-                                }}
-                                className={`px-2.5 py-1.5 rounded-xl text-[10px] font-bold border transition-all ${
-                                  isSelected
-                                    ? sorenessType === "symptom"
-                                      ? "bg-rose-500/25 border-rose-400 text-white"
-                                      : "bg-[#39FF14]/20 border-[#39FF14]/60 text-[#39FF14]"
-                                    : hasAnySide
-                                    ? "bg-slate-800 border-slate-600 text-slate-200"
-                                    : "bg-slate-900 border-slate-800 text-slate-400 hover:border-slate-600 hover:text-white"
-                                }`}
-                              >
-                                {reg.label}
-                                {reg.lateral ? ` (${SORENESS_SIDE_OPTIONS.find((s) => s.value === sorenessSide)?.short})` : ""}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                <BodyPainMap
+                  sorenessType={sorenessType}
+                  selectedRegions={sorenessRegions}
+                  onChange={setSorenessRegions}
+                />
 
                 <div className="space-y-1.5 pt-2 border-t border-slate-800/80">
                   <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest block">
@@ -16228,68 +16135,6 @@ const WellnessForm: FC<{
             )}
           </div>
         ))}
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-8 pt-4">
-          <div className="space-y-4 shadow-[0_0_40px_rgba(0,0,0,0.2)] p-6 rounded-3xl bg-slate-950 border border-slate-800">
-            <div className="px-1">
-              <label className="text-[11px] font-black text-brand-primary uppercase block tracking-widest flex items-center gap-2">
-                <div className="w-2 h-2 bg-brand-primary rounded-full animate-pulse" />
-                Carga Cognitiva (Cansaço Intelectual)
-              </label>
-              <p className="text-[8px] text-slate-600 font-bold uppercase mt-1 leading-relaxed">
-                Volume e esforço mental exigido no dia (estudos intensos, trabalho, tomada de decisão ou foco prolongado).
-              </p>
-            </div>
-            <div className="grid grid-cols-6 sm:grid-cols-11 gap-1.5">
-              {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((v) => (
-                <button
-                  key={v}
-                  type="button"
-                  onClick={() =>
-                    setData((prev: any) => ({ ...prev, cognitiveLoad: v }))
-                  }
-                  className={`h-9 rounded-xl text-[10px] font-black transition-all border flex items-center justify-center ${getButtonColor(v, true, data.cognitiveLoad === v)}`}
-                >
-                  {v}
-                </button>
-              ))}
-            </div>
-            <div className="flex justify-between px-2 text-[8px] font-black text-slate-700 uppercase tracking-widest italic">
-              <span>Leve</span>
-              <span>Exaustivo</span>
-            </div>
-          </div>
-
-          <div className="space-y-4 shadow-[0_0_40px_rgba(0,0,0,0.2)] p-6 rounded-3xl bg-slate-950 border border-slate-800">
-            <div className="px-1">
-              <label className="text-[11px] font-black text-orange-500 uppercase block tracking-widest flex items-center gap-2">
-                <div className="w-2 h-2 bg-orange-500 rounded-full animate-pulse" />
-                Cansaço de Viagem
-              </label>
-              <p className="text-[8px] text-slate-600 font-bold uppercase mt-1 leading-relaxed">
-                Impacto físico e desidratação decorrentes de deslocamentos ou viagens (use apenas em dias de viagem).
-              </p>
-            </div>
-            <div className="grid grid-cols-6 sm:grid-cols-11 gap-1.5">
-              {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((v) => (
-                <button
-                  key={v}
-                  type="button"
-                  onClick={() =>
-                    setData((prev: any) => ({ ...prev, travelFatigue: v }))
-                  }
-                  className={`h-9 rounded-xl text-[10px] font-black transition-all border flex items-center justify-center ${getButtonColor(v, true, data.travelFatigue === v)}`}
-                >
-                  {v}
-                </button>
-              ))}
-            </div>
-            <div className="flex justify-between px-2 text-[8px] font-black text-slate-750 uppercase tracking-widest italic">
-              <span>Nenhum</span>
-              <span>Exaustivo</span>
-            </div>
-          </div>
-        </div>
 
         {isFemale && (
           <div className="p-6 bg-pink-500/5 border border-pink-500/10 rounded-3xl space-y-6">
@@ -16404,6 +16249,8 @@ const WellnessForm: FC<{
             const cleanedNotes = sorenessNotes.trim();
             onSave({
               ...data,
+              cognitiveLoad: Number(data.stress ?? 0),
+              travelFatigue: 0,
               sleep: rawSleep,
               sleepHoursFormatted,
               sleepStartTime,

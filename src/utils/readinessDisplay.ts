@@ -30,7 +30,7 @@ export function readinessForDisplay(entry: WellnessEntry): WellnessEntry {
   normalized.sorenessNotes = typeof (entry.sorenessNotes ?? raw.soreness_notes) === 'string'
     ? String(entry.sorenessNotes ?? raw.soreness_notes)
     : undefined;
-  const core = [normalized.fatigue, normalized.stress, normalized.soreness, normalized.mood, normalized.cognitiveLoad];
+  const core = [normalized.fatigue, normalized.stress, normalized.soreness, normalized.mood];
   const hasSleep = normalized.sleep !== undefined || normalized.calculatedSleepHours !== undefined || normalized.sleepQuality !== undefined;
   if (normalized.readinessScore === undefined && hasSleep && core.every(v => v !== undefined)) {
     normalized.readinessScore = calculateReadiness(normalized);

@@ -1177,7 +1177,7 @@ export const calculateSleepHoursFromTimes = (sleepStartTime?: string, wakeUpTime
 
 export const calculateReadiness = (w: Omit<WellnessEntry, 'id' | 'readinessScore' | 'date'> & { isMatchDay?: boolean; emotionalReadiness?: number; psychologicalReadiness?: number }): number => {
   // Escala de 0 a 10. Maior é melhor para: Sono (Quantidade + Qualidade) e Humor. 
-  // Menor é melhor para: Fadiga, Estresse, Dor, Carga Cognitiva e Viagem.
+  // Menor é melhor para: Fadiga, Estresse / Carga Mental e Dor.
   const moodPts = w.mood !== undefined && w.mood !== null ? Number(w.mood) : 10;
   
   // Cálculo integrado dos pontos de Sono combinando Quantidade (Horas) e Qualidade
@@ -1200,12 +1200,17 @@ export const calculateReadiness = (w: Omit<WellnessEntry, 'id' | 'readinessScore
     sleepPts = Number(w.sleepQuality);
   }
   
-  const cognitivePts = 10 - (w.cognitiveLoad !== undefined && w.cognitiveLoad !== null ? Number(w.cognitiveLoad) : 0);
+  const rawMentalStress =
+    w.stress !== undefined && w.stress !== null
+      ? Number(w.stress)
+      : w.cognitiveLoad !== undefined && w.cognitiveLoad !== null
+      ? Number(w.cognitiveLoad)
+      : 0;
   const fatiguePts = 10 - (w.fatigue !== undefined && w.fatigue !== null ? Number(w.fatigue) : 0);
-  const stressPts = 10 - (w.stress !== undefined && w.stress !== null ? Number(w.stress) : 0);
+  const stressPts = 10 - rawMentalStress;
   const sorenessPts = 10 - (w.soreness !== undefined && w.soreness !== null ? Number(w.soreness) : 0);
   
-  const basePts = [moodPts, sleepPts, cognitivePts, fatiguePts, stressPts, sorenessPts];
+  const basePts = [moodPts, sleepPts, fatiguePts, stressPts, sorenessPts];
 
   // Em Dias de Jogo, inclua a Prontidão Emocional e Psicológica na composição do score
   if (w.isMatchDay) {

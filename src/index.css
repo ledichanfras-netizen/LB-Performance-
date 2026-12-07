@@ -2855,3 +2855,83 @@ body.light-theme .lb-cycles-card {
 .lb-cycles-expand { color: var(--cyc-neu-text); }
 .lb-cycles-expand:hover { color: var(--cyc-title); }
 
+/* Interactive Front/Back Body Pain Map in Readiness Check-in */
+.lb-bodymap {
+  --bm-card: #0c1425;
+  --bm-border: #25344d;
+  --bm-title: #cbd5e1;
+  --bm-side: #94a3b8;
+  --bm-sil-fill: #152236;
+  --bm-sil-stroke: #334866;
+  --bm-zone-fill: #1d2d47;
+  --bm-zone-stroke: #466185;
+  --bm-zone-hover: #2a4063;
+  --bm-active-fill: rgba(57, 255, 20, 0.32);
+  --bm-active-stroke: #39ff14;
+}
+.lb-bodymap[data-tone="symptom"] {
+  --bm-active-fill: rgba(244, 63, 94, 0.36);
+  --bm-active-stroke: #fb7185;
+}
+body.light-theme .lb-bodymap {
+  --bm-card: #f8fafc;
+  --bm-border: #cbd5e1;
+  --bm-title: #1e293b;
+  --bm-side: #64748b;
+  --bm-sil-fill: #e2e8f0;
+  --bm-sil-stroke: #94a3b8;
+  --bm-zone-fill: #eef3f8;
+  --bm-zone-stroke: #94a3b8;
+  --bm-zone-hover: #dbeafe;
+  --bm-active-fill: rgba(16, 185, 129, 0.30);
+  --bm-active-stroke: #059669;
+}
+body.light-theme .lb-bodymap[data-tone="symptom"] {
+  --bm-active-fill: rgba(225, 29, 72, 0.28);
+  --bm-active-stroke: #e11d48;
+}
+.lb-bodymap-figure {
+  background: var(--bm-card);
+  border: 1px solid var(--bm-border);
+  border-radius: 16px;
+  padding: 10px 6px 8px;
+}
+.lb-bodymap-fighead {
+  text-align: center;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--bm-title);
+  margin-bottom: 4px;
+}
+.lb-bodymap-silhouette {
+  fill: var(--bm-sil-fill);
+  stroke: var(--bm-sil-stroke);
+  stroke-width: 1.5;
+}
+.lb-bodymap-side {
+  fill: var(--bm-side);
+  font-size: 11px;
+  font-weight: 800;
+}
+.lb-bodymap-zone {
+  cursor: pointer;
+  outline: none;
+}
+.lb-bodymap-zone > path:first-of-type {
+  fill: var(--bm-zone-fill);
+  stroke: var(--bm-zone-stroke);
+  transition: fill 0.14s ease, stroke 0.14s ease;
+}
+.lb-bodymap-zone:hover > path:first-of-type,
+.lb-bodymap-zone:focus-visible > path:first-of-type {
+  fill: var(--bm-zone-hover);
+  stroke: var(--bm-active-stroke);
+}
+.lb-bodymap-zone.is-active > path:first-of-type {
+  fill: var(--bm-active-fill);
+  stroke: var(--bm-active-stroke);
+  stroke-width: 2;
+}
+
