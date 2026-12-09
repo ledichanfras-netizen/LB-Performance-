@@ -327,3 +327,111 @@ test('agenda supports temporary pause (Férias/Viagem), indefinite unlink, and r
     await fx.close();
   }
 });
+
+test('agenda supports bulk editing student training days and hours while preserving completed history', async () => {
+  const fx = await createAgendaFixture();
+  try {
+    // 1. Create Mon/Wed/Fri at 08:00 for João starting Dec 7
+    const created = await fx.reqJson('/slots', 'POST', {
+      athleteId: 'ath-1',
+      studentName: 'João Silva',
+      weekdays: [1, 3, 5],
+      startTime: '08:00',
+      durationMinutes: 60,
+      priceCents: 8000,
+      activeFrom: '2026-12-07',
+    });
+    assert.equal(created.status, 201);
+
+    // 2. Realize mistake: switch to Tue (2) at 09:00 and Thu (4) at 10:30, 90m, R$ 120
+    const edited1 = await fx.reqJson('/student-schedule', 'PUT', {
+      athleteId: 'ath-1',
+      studentName: 'João Silva',
+      items: [
+        { weekday: 2, startTime: '09:00' },
+        { weekday: 4, startTime: '10:30' },
+      ],
+      durationMinutes: 90,
+      priceCents: 12000,
+      color: 'blue',
+      note: 'Quadra 2',
+      effectiveFrom: '2026-12-07',
+    });
+    assert.equal(edited1.status, 200);
+    assert.equal(edited1.json.deletedCount, 3);
+    assert.equal(edited1.json.slots.length, 2);
+
+    const week1 = await fx.reqJson('/range?start=2026-12-07&end=2026-12-13');
+    assert.equal(week1.json.events.length, 2);
+    assert.equal(week1.json.events[0].sessionDate, '2026-12-08');
+    assert.equal(week1.json.events[0].startTime, '09:00');
+    assert.equal(week1.json.events[0].durationMinutes, 90);
+    assert.equal(week1.json.events[0].priceCents, 12000);
+    assert.equal(week1.json.events[1].sessionDate, '2026-12-10');
+    assert.equal(week1.json.events[1].startTime, '10:30');
+
+    // 3. Mark Tue 2026-12-08 as completed, then switch back to Mon/Wed at 07:30
+    const tueSlot = edited1.json.slots.find((s: any) => s.weekday === 2);
+    const marked = await fx.reqJson('/mark', 'POST', {
+      slotId: tueSlot.id,
+      sessionDate: '2026-12-08',
+      status: 'completed',
+    });
+    assert.equal(marked.status, 200);
+
+    const edited2 = await fx.reqJson('/student-schedule', 'PUT', {
+      athleteId: 'ath-1',
+      studentName: 'João Silva',
+      items: [
+        { weekday: 1, startTime: '07:30' },
+        { weekday: 3, startTime: '07:30' },
+      ],
+      durationMinutes: 60,
+      priceCents: 12000,
+      effectiveFrom: '2026-12-07',
+    });
+    assert.equal(edited2.status, 200);
+    assert.equal(edited2.json.archivedCount, 1); // Tue had completed class -> archived, not deleted
+    assert.equal(edited2.json.deletedCount, 1); // Thu had no outcomes -> deleted
+
+    // Completed Tue Dec 8 stays visible in week1 & monthly summary alongside Mon Dec 7 & Wed Dec 9
+    const week1After = await fx.reqJson('/range?start=2026-12-07&end=2026-12-13');
+    assert.equal(
+      week1After.json.events.some((e: any) => e.sessionDate === '2026-12-08' && e.status === 'completed'),
+      true
+    );
+    assert.equal(
+      week1After.json.events.some((e: any) => e.sessionDate === '2026-12-07' && e.startTime === '07:30'),
+      true
+    );
+    assert.equal(
+      week1After.json.events.some((e: any) => e.sessionDate === '2026-12-09' && e.startTime === '07:30'),
+      true
+    );
+
+    const sum = await fx.reqJson('/summary?month=2026-12');
+    assert.equal(sum.json.totals.totalCompletedClasses, 1);
+    assert.equal(sum.json.totals.totalOpenCents, 12000);
+
+    // 4. One-off session date + time correction via /mark
+    const oneOff = await fx.reqJson('/sessions', 'POST', {
+      studentName: 'Lucas Avulso',
+      sessionDate: '2026-12-10',
+      startTime: '14:00',
+      priceCents: 9000,
+    });
+    assert.equal(oneOff.status, 201);
+    const movedOneOff = await fx.reqJson('/mark', 'POST', {
+      sessionId: oneOff.json.session.id,
+      sessionDate: '2026-12-11',
+      status: 'scheduled',
+      startTime: '16:00',
+    });
+    assert.equal(movedOneOff.status, 200);
+    assert.equal(movedOneOff.json.session.sessionDate, '2026-12-11');
+    assert.equal(movedOneOff.json.session.startTime, '16:00');
+  } finally {
+    await fx.close();
+  }
+});
+

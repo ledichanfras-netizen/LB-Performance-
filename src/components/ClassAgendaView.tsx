@@ -285,6 +285,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
 
   // Event Details / Edit Modal
   const [editingEvent, setEditingEvent] = useState<AgendaEvent | null>(null);
+  const [editSessionDate, setEditSessionDate] = useState(today);
   const [editTime, setEditTime] = useState('08:00');
   const [editDuration, setEditDuration] = useState('60');
   const [editPrice, setEditPrice] = useState('80,00');
@@ -292,6 +293,21 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
 
   // Fixed Slots Drawer / Modal
   const [showSlotsModal, setShowSlotsModal] = useState(false);
+
+  // Edit Student Recurring Days & Hours Modal
+  const [scheduleTarget, setScheduleTarget] = useState<{
+    athleteId: string | null;
+    studentName: string;
+  } | null>(null);
+  const [schedStudentName, setSchedStudentName] = useState<string>('');
+  const [schedWeekdays, setSchedWeekdays] = useState<number[]>([]);
+  const [schedTimesByWeekday, setSchedTimesByWeekday] = useState<Record<number, string>>({});
+  const [schedSlotIdByWeekday, setSchedSlotIdByWeekday] = useState<Record<number, string>>({});
+  const [schedDefaultTime, setSchedDefaultTime] = useState<string>('08:00');
+  const [schedDuration, setSchedDuration] = useState<string>('60');
+  const [schedPrice, setSchedPrice] = useState<string>('80,00');
+  const [schedColor, setSchedColor] = useState<AgendaColor>('emerald');
+  const [schedNote, setSchedNote] = useState<string>('');
 
   // Unlink / Pause Modal (Férias, Viagem ou Tempo Indeterminado)
   const [unlinkTarget, setUnlinkTarget] = useState<{
@@ -625,6 +641,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
 
   const openEditEvent = (ev: AgendaEvent) => {
     setEditingEvent(ev);
+    setEditSessionDate(ev.sessionDate);
     setEditTime(ev.startTime);
     setEditDuration(String(ev.durationMinutes || 60));
     setEditPrice(formatInputMoney(ev.priceCents));
@@ -646,7 +663,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
         body: JSON.stringify({
           sessionId: editingEvent.id,
           slotId: editingEvent.slotId,
-          sessionDate: editingEvent.sessionDate,
+          sessionDate: editingEvent.isRecurring ? editingEvent.sessionDate : editSessionDate,
           status: editingEvent.status,
           startTime: editTime,
           durationMinutes: Number(editDuration) || 60,
@@ -660,6 +677,98 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
       loadSummary().catch(() => {});
     } catch (err: any) {
       toast.error(err.message || 'Erro ao editar aula.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const openEditStudentSchedule = (opts: {
+    athleteId: string | null;
+    studentName: string;
+    seedSlot?: AgendaSlot;
+  }) => {
+    if (readOnly) {
+      toast.error('Modo supervisão somente leitura.');
+      return;
+    }
+    const matchingActive = allSlots.filter(
+      (s) =>
+        !s.archivedOn &&
+        (opts.athleteId
+          ? s.athleteId === opts.athleteId
+          : !s.athleteId && s.studentName.toLocaleLowerCase('pt-BR') === opts.studentName.toLocaleLowerCase('pt-BR'))
+    );
+    const sourceSlots = matchingActive.length > 0 ? matchingActive : opts.seedSlot ? [opts.seedSlot] : [];
+    const times: Record<number, string> = {};
+    const slotIds: Record<number, string> = {};
+    const wds: number[] = [];
+    for (const sl of sourceSlots) {
+      if (!wds.includes(sl.weekday)) wds.push(sl.weekday);
+      times[sl.weekday] = sl.startTime;
+      slotIds[sl.weekday] = sl.id;
+    }
+    const monOrder = (w: number) => (w === 0 ? 7 : w);
+    wds.sort((a, b) => monOrder(a) - monOrder(b));
+
+    const primary = sourceSlots[0];
+    setScheduleTarget({ athleteId: opts.athleteId, studentName: opts.studentName });
+    setSchedStudentName(opts.studentName);
+    setSchedWeekdays(wds);
+    setSchedTimesByWeekday(times);
+    setSchedSlotIdByWeekday(slotIds);
+    setSchedDefaultTime(primary?.startTime || '08:00');
+    setSchedDuration(String(primary?.durationMinutes || 60));
+    setSchedPrice(formatInputMoney(primary?.priceCents ?? 8000));
+    setSchedColor(primary?.color || 'emerald');
+    setSchedNote(primary?.note || '');
+  };
+
+  const handleSaveStudentSchedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!scheduleTarget || readOnly) return;
+    const cleanName = schedStudentName.trim();
+    if (!cleanName) {
+      toast.error('Informe o nome do aluno.');
+      return;
+    }
+    if (schedWeekdays.length === 0) {
+      toast.error('Selecione pelo menos um dia da semana.');
+      return;
+    }
+    const priceCents = parseMoneyToCents(schedPrice);
+    if (priceCents === null) {
+      toast.error('Informe um valor válido por aula.');
+      return;
+    }
+
+    const items = schedWeekdays.map((wd) => ({
+      slotId: schedSlotIdByWeekday[wd],
+      weekday: wd,
+      startTime: schedTimesByWeekday[wd] || schedDefaultTime,
+    }));
+
+    setBusyKey('save-schedule');
+    try {
+      await apiFetch('student-schedule', {
+        method: 'PUT',
+        body: JSON.stringify({
+          athleteId: scheduleTarget.athleteId,
+          studentName: cleanName,
+          originalStudentName: scheduleTarget.studentName,
+          items,
+          durationMinutes: Number(schedDuration) || 60,
+          priceCents,
+          color: schedColor,
+          note: schedNote,
+          effectiveFrom: activeRange.start < today ? activeRange.start : today,
+        }),
+      });
+      toast.success(`Dias e horários atualizados para ${cleanName}!`);
+      setScheduleTarget(null);
+      await loadRange();
+      loadSummary().catch(() => {});
+    } catch (err: any) {
+      toast.error(err.message || 'Erro ao atualizar dias e horários.');
     } finally {
       setBusyKey(null);
     }
@@ -1885,6 +1994,55 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
 
               <form onSubmit={handleSaveEventEdit} className="lb-agenda-modal-form">
                 <div className="lb-agenda-modal-body space-y-4">
+                  {!readOnly && editingEvent.isRecurring && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const seed = allSlots.find((s) => s.id === editingEvent.slotId);
+                        const target = {
+                          athleteId: editingEvent.athleteId,
+                          studentName: editingEvent.studentName,
+                          seedSlot: seed,
+                        };
+                        setEditingEvent(null);
+                        openEditStudentSchedule(target);
+                      }}
+                      className="w-full lb-agenda-choice-btn is-active justify-between"
+                    >
+                      <div className="flex items-center gap-2.5 text-left">
+                        <Repeat className="w-4 h-4 shrink-0" />
+                        <div>
+                          <span className="block text-xs font-black">
+                            Editar dias e horários fixos do aluno
+                          </span>
+                          <span className="block text-[11px] opacity-80">
+                            Alterar dias da semana ou horário de todos os treinos de {editingEvent.studentName}
+                          </span>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 shrink-0" />
+                    </button>
+                  )}
+
+                  {editingEvent.isRecurring && !readOnly && (
+                    <p className="text-xs font-bold opacity-75">
+                      Ou edite apenas esta aula de {formatBrDate(editingEvent.sessionDate)}:
+                    </p>
+                  )}
+
+                  {!editingEvent.isRecurring && (
+                    <label className="block space-y-1">
+                      <span className="text-xs font-bold uppercase tracking-wider opacity-80">Data da aula</span>
+                      <BrazilianDateInput
+                        value={editSessionDate}
+                        onChange={setEditSessionDate}
+                        disabled={Boolean(editingEvent.closingId) || readOnly}
+                        className="lb-agenda-input w-full"
+                        required
+                      />
+                    </label>
+                  )}
+
                   <div className="grid grid-cols-3 gap-2.5">
                     <label className="block space-y-1">
                       <span className="text-xs font-bold uppercase tracking-wider opacity-80">Horário</span>
@@ -2015,7 +2173,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                 <div>
                   <h3 className="text-lg font-black">Horários Fixos & Vínculos</h3>
                   <p className="text-xs opacity-75">
-                    Gerencie horários ativos, pausas temporárias (férias/viagem) ou desvinculações.
+                    Edite dias e horários dos alunos, pause temporariamente (férias/viagem) ou desvincule.
                   </p>
                 </div>
                 <button
@@ -2035,52 +2193,106 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                     (s) => Boolean(s.archivedOn) || Boolean(s.pausedFrom && s.pausedUntil && s.pausedUntil >= today)
                   );
 
+                  // Group active slots by student so coach can edit all days/hours of a student in 1 click
+                  const groupedMap = new Map<
+                    string,
+                    { athleteId: string | null; studentName: string; slots: AgendaSlot[] }
+                  >();
+                  const monOrder = (w: number) => (w === 0 ? 7 : w);
+                  for (const s of activeSlots) {
+                    const key = s.athleteId ? `ath:${s.athleteId}` : `name:${s.studentName.toLocaleLowerCase('pt-BR')}`;
+                    let entry = groupedMap.get(key);
+                    if (!entry) {
+                      entry = { athleteId: s.athleteId, studentName: s.studentName, slots: [] };
+                      groupedMap.set(key, entry);
+                    }
+                    entry.slots.push(s);
+                  }
+                  const groupedStudents = Array.from(groupedMap.values())
+                    .map((g) => ({
+                      ...g,
+                      slots: [...g.slots].sort((a, b) => monOrder(a.weekday) - monOrder(b.weekday) || a.startTime.localeCompare(b.startTime)),
+                    }))
+                    .sort((a, b) => a.studentName.localeCompare(b.studentName, 'pt-BR'));
+
                   return (
                     <>
                       <div className="space-y-2.5">
                         <h4 className="text-xs font-bold uppercase tracking-wider opacity-75">
-                          Ativos ({activeSlots.length})
+                          Alunos Ativos ({groupedStudents.length})
                         </h4>
-                        {activeSlots.length === 0 ? (
+                        {groupedStudents.length === 0 ? (
                           <p className="text-sm opacity-75 py-4 text-center">
                             Nenhum horário fixo ativo. Clique em “+ Novo Horário / Aula” para cadastrar.
                           </p>
                         ) : (
-                          activeSlots.map((s) => (
-                            <div key={s.id} className="lb-agenda-slot-row flex-wrap">
-                              <div className="min-w-0 flex-1">
-                                <p className="font-bold text-sm">
-                                  {s.studentName}{' '}
-                                  <span className="opacity-70 font-normal">
-                                    · {WEEKDAY_NAME_BY_NUM[s.weekday]} às {s.startTime} ({s.durationMinutes}m)
-                                  </span>
-                                </p>
-                                <p className="text-xs opacity-75 mt-0.5">
-                                  <span className="tabular-nums font-bold text-emerald-400">{formatMoney(s.priceCents)}</span>/aula
-                                  {s.note ? ` · ${s.note}` : ''}
-                                </p>
+                          groupedStudents.map((g) => {
+                            const primary = g.slots[0];
+                            const shortDayMap: Record<number, string> = {
+                              0: 'Dom',
+                              1: 'Seg',
+                              2: 'Ter',
+                              3: 'Qua',
+                              4: 'Qui',
+                              5: 'Sex',
+                              6: 'Sáb',
+                            };
+                            const scheduleSummary = g.slots
+                              .map((sl) => `${shortDayMap[sl.weekday]} ${sl.startTime}`)
+                              .join(' · ');
+                            return (
+                              <div
+                                key={g.athleteId ? `ath:${g.athleteId}` : `name:${g.studentName}`}
+                                className="lb-agenda-slot-row flex-wrap"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <p className="font-bold text-sm">{g.studentName}</p>
+                                  <p className="text-xs font-semibold text-emerald-400 mt-0.5 tabular-nums">
+                                    {scheduleSummary}
+                                  </p>
+                                  <p className="text-xs opacity-75 mt-0.5">
+                                    <span className="tabular-nums font-bold">{formatMoney(primary.priceCents)}</span>/aula · {primary.durationMinutes}m
+                                    {primary.note ? ` · ${primary.note}` : ''}
+                                  </p>
+                                </div>
+                                {!readOnly && (
+                                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        openEditStudentSchedule({
+                                          athleteId: g.athleteId,
+                                          studentName: g.studentName,
+                                          seedSlot: primary,
+                                        })
+                                      }
+                                      className="text-xs font-bold text-emerald-400 hover:text-emerald-300 px-3 py-1.5 rounded-lg border border-emerald-500/35 hover:bg-emerald-500/10 flex items-center gap-1.5"
+                                    >
+                                      <Edit3 className="w-3.5 h-3.5" />
+                                      Editar dias/horas
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        openUnlinkModal({
+                                          slotId: primary.id,
+                                          athleteId: g.athleteId,
+                                          studentName: g.studentName,
+                                          weekdayLabel: WEEKDAY_NAME_BY_NUM[primary.weekday],
+                                          startTime: primary.startTime,
+                                          existingSlot: primary,
+                                        })
+                                      }
+                                      className="text-xs font-bold text-amber-400 hover:text-amber-300 px-3 py-1.5 rounded-lg border border-amber-500/35 hover:bg-amber-500/10 flex items-center gap-1.5"
+                                    >
+                                      <Pause className="w-3.5 h-3.5" />
+                                      Pausar / Desvincular
+                                    </button>
+                                  </div>
+                                )}
                               </div>
-                              {!readOnly && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    openUnlinkModal({
-                                      slotId: s.id,
-                                      athleteId: s.athleteId,
-                                      studentName: s.studentName,
-                                      weekdayLabel: WEEKDAY_NAME_BY_NUM[s.weekday],
-                                      startTime: s.startTime,
-                                      existingSlot: s,
-                                    })
-                                  }
-                                  className="text-xs font-bold text-amber-400 hover:text-amber-300 px-3 py-1.5 rounded-lg border border-amber-500/35 hover:bg-amber-500/10 flex items-center gap-1.5 shrink-0"
-                                >
-                                  <Pause className="w-3.5 h-3.5" />
-                                  Pausar / Desvincular
-                                </button>
-                              )}
-                            </div>
-                          ))
+                            );
+                          })
                         )}
                       </div>
 
@@ -2144,6 +2356,263 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                   Fechar
                 </button>
               </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* MODAL: EDITAR DIAS E HORÁRIOS DO ALUNO */}
+      {scheduleTarget &&
+        createPortal(
+          <div
+            className="lb-agenda-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Editar dias e horários do aluno"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setScheduleTarget(null);
+            }}
+          >
+            <div className="lb-agenda-modal-card">
+              <div className="lb-agenda-modal-head flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-lg font-black">Editar Dias e Horários</h3>
+                  <p className="text-xs opacity-75">
+                    Ajuste todos os dias da semana e horários de treino de {scheduleTarget.studentName} de uma vez.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Fechar"
+                  onClick={() => setScheduleTarget(null)}
+                  className="lb-agenda-icon-btn"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveStudentSchedule} className="lb-agenda-modal-form">
+                <div className="lb-agenda-modal-body space-y-4">
+                  {/* Student name (editable if walk-in/custom student without athleteId) */}
+                  {!scheduleTarget.athleteId ? (
+                    <label className="block space-y-1">
+                      <span className="text-xs font-bold uppercase tracking-wider opacity-80">Nome do aluno</span>
+                      <input
+                        type="text"
+                        value={schedStudentName}
+                        onChange={(e) => setSchedStudentName(e.target.value)}
+                        className="lb-agenda-input w-full"
+                        required
+                      />
+                    </label>
+                  ) : (
+                    <div className="px-3 py-2 rounded-xl border lb-agenda-divider flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold uppercase tracking-wider opacity-70">Aluno / Atleta</span>
+                      <strong className="text-sm font-black">{scheduleTarget.studentName}</strong>
+                    </div>
+                  )}
+
+                  {/* Weekdays multi-select */}
+                  <div className="space-y-2">
+                    <span className="text-xs font-bold uppercase tracking-wider opacity-80 block">
+                      Dias da semana dos treinos
+                    </span>
+                    <div className="grid grid-cols-7 gap-1.5">
+                      {WEEKDAY_LABELS_MON_FIRST.map((w) => {
+                        const active = schedWeekdays.includes(w.weekday);
+                        return (
+                          <button
+                            key={w.weekday}
+                            type="button"
+                            onClick={() => {
+                              setSchedWeekdays((prev) => {
+                                if (prev.includes(w.weekday)) {
+                                  return prev.filter((x) => x !== w.weekday);
+                                }
+                                const monOrder = (d: number) => (d === 0 ? 7 : d);
+                                return [...prev, w.weekday].sort((a, b) => monOrder(a) - monOrder(b));
+                              });
+                              setSchedTimesByWeekday((prev) =>
+                                prev[w.weekday] ? prev : { ...prev, [w.weekday]: schedDefaultTime }
+                              );
+                            }}
+                            className={`lb-agenda-daychip ${active ? 'is-active' : ''}`}
+                          >
+                            {w.short}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Shared time + duration + price */}
+                  {(() => {
+                    const hasMixedTimes =
+                      schedWeekdays.length > 1 &&
+                      new Set(schedWeekdays.map((wd) => schedTimesByWeekday[wd] || schedDefaultTime)).size > 1;
+                    return (
+                      <>
+                        <div className="grid grid-cols-3 gap-2.5">
+                          <label className="block space-y-1">
+                            <span className="text-xs font-bold uppercase tracking-wider opacity-80">
+                              Horário padrão
+                            </span>
+                            <input
+                              type="time"
+                              value={schedDefaultTime}
+                              onChange={(e) => {
+                                const nextTime = e.target.value;
+                                const prevDefault = schedDefaultTime;
+                                setSchedDefaultTime(nextTime);
+                                // Auto-update all days if they currently match or share the same default time
+                                setSchedTimesByWeekday((prev) => {
+                                  const distinct = new Set(
+                                    schedWeekdays.map((wd) => prev[wd] || prevDefault)
+                                  );
+                                  if (distinct.size <= 1) {
+                                    const updated = { ...prev };
+                                    for (const wd of schedWeekdays) updated[wd] = nextTime;
+                                    return updated;
+                                  }
+                                  return prev;
+                                });
+                              }}
+                              className="lb-agenda-input w-full tabular-nums"
+                              required
+                            />
+                          </label>
+                          <label className="block space-y-1">
+                            <span className="text-xs font-bold uppercase tracking-wider opacity-80">Duração</span>
+                            <select
+                              value={schedDuration}
+                              onChange={(e) => setSchedDuration(e.target.value)}
+                              className="lb-agenda-input w-full"
+                            >
+                              <option value="30">30 min</option>
+                              <option value="45">45 min</option>
+                              <option value="60">60 min</option>
+                              <option value="75">75 min</option>
+                              <option value="90">90 min</option>
+                              <option value="120">2 horas</option>
+                            </select>
+                          </label>
+                          <label className="block space-y-1">
+                            <span className="text-xs font-bold uppercase tracking-wider opacity-80">Valor / Aula</span>
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              value={schedPrice}
+                              onChange={(e) => setSchedPrice(e.target.value)}
+                              className="lb-agenda-input w-full tabular-nums"
+                              required
+                            />
+                          </label>
+                        </div>
+
+                        {/* Per-day individual time adjustment */}
+                        {schedWeekdays.length > 0 && (
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold uppercase tracking-wider opacity-80">
+                                Horário de cada dia selecionado
+                              </span>
+                              {hasMixedTimes && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const updated = { ...schedTimesByWeekday };
+                                    for (const wd of schedWeekdays) updated[wd] = schedDefaultTime;
+                                    setSchedTimesByWeekday(updated);
+                                  }}
+                                  className="text-xs font-bold text-emerald-400 hover:underline"
+                                >
+                                  Aplicar {schedDefaultTime} a todos
+                                </button>
+                              )}
+                            </div>
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                              {WEEKDAY_LABELS_MON_FIRST.filter((w) => schedWeekdays.includes(w.weekday)).map((w) => (
+                                <div
+                                  key={w.weekday}
+                                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border lb-agenda-divider"
+                                >
+                                  <span className="text-xs font-black">{w.short}</span>
+                                  <input
+                                    type="time"
+                                    aria-label={`Horário de ${w.full}`}
+                                    value={schedTimesByWeekday[w.weekday] || schedDefaultTime}
+                                    onChange={(e) =>
+                                      setSchedTimesByWeekday((prev) => ({
+                                        ...prev,
+                                        [w.weekday]: e.target.value,
+                                      }))
+                                    }
+                                    className="lb-agenda-input py-1 px-2 text-xs tabular-nums w-[92px]"
+                                    required
+                                  />
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
+
+                  {/* Color + Note */}
+                  <div className="grid sm:grid-cols-[auto_1fr] gap-3 items-end">
+                    <div className="space-y-1">
+                      <span className="text-xs font-bold uppercase tracking-wider opacity-80 block">Cor na Agenda</span>
+                      <div className="flex items-center gap-2 py-1.5">
+                        {COLOR_OPTIONS.map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            aria-label={c.label}
+                            onClick={() => setSchedColor(c.id)}
+                            className={`w-6 h-6 rounded-full ${c.dot} transition-transform ${
+                              schedColor === c.id ? 'ring-2 ring-white ring-offset-2 ring-offset-slate-900 scale-110' : 'opacity-65 hover:opacity-100'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-bold uppercase tracking-wider opacity-80">Observação (Opcional)</span>
+                      <input
+                        type="text"
+                        maxLength={250}
+                        value={schedNote}
+                        onChange={(e) => setSchedNote(e.target.value)}
+                        placeholder="Ex.: Personal Quadra 1 / Mensalista"
+                        className="lb-agenda-input w-full"
+                      />
+                    </label>
+                  </div>
+
+                  <p className="text-xs opacity-75">
+                    Aulas já marcadas como OK ou incluídas em fechamentos anteriores permanecem preservadas.
+                  </p>
+                </div>
+
+                <div className="lb-agenda-modal-footer">
+                  <button
+                    type="button"
+                    onClick={() => setScheduleTarget(null)}
+                    className="lb-agenda-nav-btn font-bold"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busyKey === 'save-schedule'}
+                    className="lb-agenda-primary-btn"
+                  >
+                    <Check className="w-4 h-4" />
+                    {busyKey === 'save-schedule' ? 'Salvando…' : 'Salvar Dias e Horários'}
+                  </button>
+                </div>
+              </form>
             </div>
           </div>,
           document.body

@@ -213,6 +213,7 @@ function materializeRange(
 ) {
   const bySlotAndDate = new Map<string, ReturnType<typeof normalizeSessionRow>>();
   const oneOffs: ReturnType<typeof normalizeSessionRow>[] = [];
+  const emittedKeys = new Set<string>();
 
   for (const s of sessions) {
     if (s.slotId) {
@@ -253,12 +254,18 @@ function materializeRange(
       );
 
       if (slot.archivedOn && cursor >= slot.archivedOn) {
-        if (hasRecordedOutcome && existing) events.push(existing);
+        if (hasRecordedOutcome && existing) {
+          events.push(existing);
+          emittedKeys.add(key);
+        }
         continue;
       }
 
       if (slot.pausedFrom && slot.pausedUntil && cursor >= slot.pausedFrom && cursor <= slot.pausedUntil) {
-        if (hasRecordedOutcome && existing) events.push(existing);
+        if (hasRecordedOutcome && existing) {
+          events.push(existing);
+          emittedKeys.add(key);
+        }
         continue;
       }
 
@@ -266,6 +273,7 @@ function materializeRange(
         if (existing.status !== 'cancelled') {
           events.push(existing);
         }
+        emittedKeys.add(key);
       } else {
         events.push({
           id: null,
@@ -283,9 +291,21 @@ function materializeRange(
           closingId: null,
           isRecurring: true,
         });
+        emittedKeys.add(key);
       }
     }
     cursor = addDaysIso(cursor, 1);
+  }
+
+  // Ensure recorded outcomes (completed/missed/closed) on slots archived before range start stay visible
+  for (const s of sessions) {
+    if (!s.slotId) continue;
+    const key = `${s.slotId}:${s.sessionDate}`;
+    if (emittedKeys.has(key)) continue;
+    if (s.status === 'completed' || s.status === 'missed' || s.closingId) {
+      events.push(s);
+      emittedKeys.add(key);
+    }
   }
 
   events.sort((a, b) => {
@@ -523,10 +543,229 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
         params
       );
       if (!r.rows.length) return res.status(404).json({ error: 'Horário não encontrado.' });
+      await pool.query(
+        `DELETE FROM lb_agenda.sessions
+         WHERE organization_id = $1 AND slot_id = $2 AND status = 'scheduled' AND closing_id IS NULL`,
+        [scope.organizationId, req.params.id]
+      );
       res.json({ slot: normalizeSlotRow(r.rows[0]) });
     } catch (err: any) {
       console.error('[Agenda] patch slot:', err?.message || err);
       res.status(503).json({ error: 'Não foi possível atualizar o horário.' });
+    }
+  });
+
+  // PUT /api/agenda/student-schedule — edit all recurring days & times of a student at once
+  router.put('/student-schedule', async (req: any, res) => {
+    const scope = resolveScope(req);
+    if (!scope || scope.supervision) return res.status(403).json({ error: 'Sem permissão para alterar a agenda.' });
+
+    const {
+      athleteId,
+      studentName,
+      originalStudentName,
+      items,
+      durationMinutes = 60,
+      priceCents = 0,
+      color = 'emerald',
+      note = '',
+      effectiveFrom,
+    } = req.body || {};
+
+    const cleanName = typeof studentName === 'string' ? studentName.trim() : '';
+    const matchName = typeof originalStudentName === 'string' && originalStudentName.trim() ? originalStudentName.trim() : cleanName;
+    if (!cleanName || cleanName.length > 150) return res.status(400).json({ error: 'Informe o nome do aluno.' });
+
+    if (!Array.isArray(items) || items.length === 0 || items.length > 7) {
+      return res.status(400).json({ error: 'Selecione ao menos um dia da semana.' });
+    }
+
+    const parsedItems: Array<{ slotId: string | null; weekday: number; startTime: string }> = [];
+    const seenWeekdays = new Set<number>();
+    for (const raw of items) {
+      const wd = Number(raw?.weekday);
+      const st = typeof raw?.startTime === 'string' ? raw.startTime.trim() : '';
+      const sid = typeof raw?.slotId === 'string' && VALID_UUID_RE.test(raw.slotId) ? raw.slotId : null;
+      if (!Number.isInteger(wd) || wd < 0 || wd > 6) {
+        return res.status(400).json({ error: 'Dia da semana inválido.' });
+      }
+      if (seenWeekdays.has(wd)) {
+        return res.status(400).json({ error: 'Não repita o mesmo dia da semana na edição.' });
+      }
+      if (!VALID_TIME_RE.test(st)) {
+        return res.status(400).json({ error: 'Informe todos os horários no formato HH:MM.' });
+      }
+      seenWeekdays.add(wd);
+      parsedItems.push({ slotId: sid, weekday: wd, startTime: st });
+    }
+
+    const dur = Number(durationMinutes);
+    if (!Number.isInteger(dur) || dur < 15 || dur > 480) {
+      return res.status(400).json({ error: 'Duração deve estar entre 15 e 480 minutos.' });
+    }
+    const price = Number(priceCents);
+    if (!Number.isSafeInteger(price) || price < 0 || price > 100000000) {
+      return res.status(400).json({ error: 'Valor por aula inválido.' });
+    }
+    const cleanColor = typeof color === 'string' && VALID_COLORS.has(color) ? color : 'emerald';
+    const cleanNote = typeof note === 'string' ? note.trim().slice(0, 500) : '';
+    const applyFrom = isValidIsoDate(effectiveFrom) ? effectiveFrom : todaySaoPaulo();
+    const cleanAthleteId = typeof athleteId === 'string' && athleteId.trim() ? athleteId.trim() : null;
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      if (cleanAthleteId) {
+        const own = await client.query(
+          `SELECT 1 FROM lb_accounts.athlete_scopes WHERE organization_id = $1 AND athlete_id = $2`,
+          [scope.organizationId, cleanAthleteId]
+        );
+        if (!own.rows.length) {
+          await client.query('ROLLBACK');
+          return res.status(403).json({ error: 'Aluno não pertence à sua organização.' });
+        }
+      }
+
+      const existingRes = cleanAthleteId
+        ? await client.query(
+            `SELECT * FROM lb_agenda.slots
+             WHERE organization_id = $1 AND athlete_id = $2 AND archived_on IS NULL
+             ORDER BY weekday ASC, start_time ASC
+             FOR UPDATE`,
+            [scope.organizationId, cleanAthleteId]
+          )
+        : await client.query(
+            `SELECT * FROM lb_agenda.slots
+             WHERE organization_id = $1 AND athlete_id IS NULL AND lower(student_name) = lower($2) AND archived_on IS NULL
+             ORDER BY weekday ASC, start_time ASC
+             FOR UPDATE`,
+            [scope.organizationId, matchName]
+          );
+
+      const existingRows = existingRes.rows;
+      const usedExistingIds = new Set<string>();
+      const matchedPairs: Array<{ existing: any; item: { slotId: string | null; weekday: number; startTime: string } }> = [];
+      const toCreate: Array<{ weekday: number; startTime: string }> = [];
+
+      // Pass 1: exact slotId or exact weekday match
+      for (const item of parsedItems) {
+        let match = item.slotId
+          ? existingRows.find((r: any) => r.id === item.slotId && !usedExistingIds.has(r.id))
+          : undefined;
+        if (!match) {
+          match = existingRows.find((r: any) => Number(r.weekday) === item.weekday && !usedExistingIds.has(r.id));
+        }
+        if (match) {
+          usedExistingIds.add(match.id);
+          matchedPairs.push({ existing: match, item });
+        } else {
+          toCreate.push({ weekday: item.weekday, startTime: item.startTime });
+        }
+      }
+
+      const unmatchedExisting = existingRows.filter((r: any) => !usedExistingIds.has(r.id));
+      const resultingSlots: any[] = [];
+      let deletedCount = 0;
+      let archivedCount = 0;
+
+      // Handle removed slots cleanly
+      for (const oldRow of unmatchedExisting) {
+        const hasHistoryRes = await client.query(
+          `SELECT EXISTS(
+             SELECT 1 FROM lb_agenda.sessions
+             WHERE organization_id = $1 AND slot_id = $2
+               AND (status IN ('completed', 'missed') OR closing_id IS NOT NULL)
+           ) AS has_history`,
+          [scope.organizationId, oldRow.id]
+        );
+        const hasHistory = Boolean(hasHistoryRes.rows[0]?.has_history);
+
+        if (!hasHistory) {
+          await client.query(
+            `DELETE FROM lb_agenda.sessions WHERE organization_id = $1 AND slot_id = $2 AND closing_id IS NULL`,
+            [scope.organizationId, oldRow.id]
+          );
+          await client.query(
+            `DELETE FROM lb_agenda.slots WHERE id = $1 AND organization_id = $2`,
+            [oldRow.id, scope.organizationId]
+          );
+          deletedCount += 1;
+        } else {
+          await client.query(
+            `DELETE FROM lb_agenda.sessions
+             WHERE organization_id = $1 AND slot_id = $2
+               AND session_date >= $3::date
+               AND status IN ('scheduled', 'cancelled') AND closing_id IS NULL`,
+            [scope.organizationId, oldRow.id, applyFrom]
+          );
+          await client.query(
+            `UPDATE lb_agenda.slots
+             SET archived_on = $3::date, paused_from = NULL, paused_until = NULL
+             WHERE id = $1 AND organization_id = $2`,
+            [oldRow.id, scope.organizationId, applyFrom]
+          );
+          archivedCount += 1;
+        }
+      }
+
+      // Update matched existing slots in place
+      for (const { existing, item } of matchedPairs) {
+        const up = await client.query(
+          `UPDATE lb_agenda.slots
+           SET student_name = $3,
+               weekday = $4,
+               start_time = $5,
+               duration_minutes = $6,
+               price_cents = $7,
+               color = $8,
+               note = $9,
+               active_from = LEAST(active_from, $10::date)
+           WHERE id = $1 AND organization_id = $2
+           RETURNING *`,
+          [
+            existing.id,
+            scope.organizationId,
+            cleanName,
+            item.weekday,
+            item.startTime,
+            dur,
+            price,
+            cleanColor,
+            cleanNote,
+            applyFrom,
+          ]
+        );
+        await client.query(
+          `DELETE FROM lb_agenda.sessions
+           WHERE organization_id = $1 AND slot_id = $2
+             AND session_date >= $3::date
+             AND status = 'scheduled' AND closing_id IS NULL`,
+          [scope.organizationId, existing.id, applyFrom]
+        );
+        resultingSlots.push(normalizeSlotRow(up.rows[0]));
+      }
+
+      // Create newly added weekdays
+      for (const item of toCreate) {
+        const id = randomUUID();
+        const ins = await client.query(
+          `INSERT INTO lb_agenda.slots(id, organization_id, athlete_id, student_name, weekday, start_time, duration_minutes, price_cents, color, note, active_from, created_by)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::date,$12) RETURNING *`,
+          [id, scope.organizationId, cleanAthleteId, cleanName, item.weekday, item.startTime, dur, price, cleanColor, cleanNote, applyFrom, scope.userId]
+        );
+        resultingSlots.push(normalizeSlotRow(ins.rows[0]));
+      }
+
+      resultingSlots.sort((a, b) => a.weekday - b.weekday || a.startTime.localeCompare(b.startTime));
+      await client.query('COMMIT');
+      res.json({ slots: resultingSlots, deletedCount, archivedCount });
+    } catch (err: any) {
+      await client.query('ROLLBACK').catch(() => {});
+      console.error('[Agenda] student-schedule:', err?.message || err);
+      res.status(503).json({ error: 'Não foi possível atualizar os dias e horários do aluno.' });
+    } finally {
+      client.release();
     }
   });
 
@@ -797,9 +1036,9 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
 
       const updated = await client.query(
         `UPDATE lb_agenda.sessions
-         SET status = $3, start_time = $4, duration_minutes = $5, price_cents = $6, note = $7, updated_by = $8, updated_at = now()
+         SET status = $3, start_time = $4, duration_minutes = $5, price_cents = $6, note = $7, session_date = $8::date, updated_by = $9, updated_at = now()
          WHERE id = $1 AND organization_id = $2 RETURNING *`,
-        [sessionId, scope.organizationId, status, effectiveStart, effectiveDur, effectivePrice, effectiveNote, scope.userId]
+        [sessionId, scope.organizationId, status, effectiveStart, effectiveDur, effectivePrice, effectiveNote, sessionDate, scope.userId]
       );
       await client.query('COMMIT');
       res.json({ session: normalizeSessionRow(updated.rows[0]) });
