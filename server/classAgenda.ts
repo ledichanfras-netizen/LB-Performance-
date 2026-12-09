@@ -25,9 +25,15 @@ const AGENDA_DDL_STATEMENTS = [
     note text NOT NULL DEFAULT '',
     active_from date NOT NULL,
     archived_on date,
+    paused_from date,
+    paused_until date,
+    pause_reason text NOT NULL DEFAULT '',
     created_by text NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now()
   )`,
+  `ALTER TABLE lb_agenda.slots ADD COLUMN IF NOT EXISTS paused_from date`,
+  `ALTER TABLE lb_agenda.slots ADD COLUMN IF NOT EXISTS paused_until date`,
+  `ALTER TABLE lb_agenda.slots ADD COLUMN IF NOT EXISTS pause_reason text NOT NULL DEFAULT ''`,
   `CREATE INDEX IF NOT EXISTS idx_lb_agenda_slots_org ON lb_agenda.slots(organization_id, weekday)`,
   `CREATE TABLE IF NOT EXISTS lb_agenda.sessions (
     id uuid PRIMARY KEY,
@@ -170,6 +176,13 @@ function normalizeSlotRow(r: any) {
     archivedOn: r.archived_on
       ? (typeof r.archived_on === 'string' ? r.archived_on.slice(0, 10) : new Date(r.archived_on).toISOString().slice(0, 10))
       : null,
+    pausedFrom: r.paused_from
+      ? (typeof r.paused_from === 'string' ? r.paused_from.slice(0, 10) : new Date(r.paused_from).toISOString().slice(0, 10))
+      : null,
+    pausedUntil: r.paused_until
+      ? (typeof r.paused_until === 'string' ? r.paused_until.slice(0, 10) : new Date(r.paused_until).toISOString().slice(0, 10))
+      : null,
+    pauseReason: r.pause_reason || '',
   };
 }
 
@@ -232,10 +245,23 @@ function materializeRange(
     for (const slot of slots) {
       if (slot.weekday !== wd) continue;
       if (cursor < slot.activeFrom) continue;
-      if (slot.archivedOn && cursor >= slot.archivedOn) continue;
 
       const key = `${slot.id}:${cursor}`;
       const existing = bySlotAndDate.get(key);
+      const hasRecordedOutcome = Boolean(
+        existing && (existing.status === 'completed' || existing.status === 'missed' || existing.closingId)
+      );
+
+      if (slot.archivedOn && cursor >= slot.archivedOn) {
+        if (hasRecordedOutcome && existing) events.push(existing);
+        continue;
+      }
+
+      if (slot.pausedFrom && slot.pausedUntil && cursor >= slot.pausedFrom && cursor <= slot.pausedUntil) {
+        if (hasRecordedOutcome && existing) events.push(existing);
+        continue;
+      }
+
       if (existing) {
         if (existing.status !== 'cancelled') {
           events.push(existing);
@@ -306,9 +332,9 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
       const [slotsRes, sessionsRes, athletesRes, customStudentsRes] = await Promise.all([
         pool.query(
           `SELECT * FROM lb_agenda.slots
-           WHERE organization_id = $1 AND active_from <= $3::date AND (archived_on IS NULL OR archived_on > $2::date)
+           WHERE organization_id = $1
            ORDER BY weekday ASC, start_time ASC, student_name ASC`,
-          [scope.organizationId, start, end]
+          [scope.organizationId]
         ),
         pool.query(
           `SELECT * FROM lb_agenda.sessions
@@ -337,7 +363,8 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
         ),
       ]);
 
-      const slots = slotsRes.rows.map(normalizeSlotRow);
+      const allSlots = slotsRes.rows.map(normalizeSlotRow);
+      const slots = allSlots.filter((s) => s.activeFrom <= end && (!s.archivedOn || s.archivedOn > start));
       const sessions = sessionsRes.rows.map(normalizeSessionRow);
       const events = materializeRange(start, end, slots, sessions);
 
@@ -377,7 +404,7 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
       students.push(...extraStudents);
       students.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
 
-      res.json({ today, start, end, events, slots, students });
+      res.json({ today, start, end, events, slots, allSlots, students });
     } catch (err: any) {
       console.error('[Agenda] range error:', err?.message || err);
       res.status(503).json({ error: 'Não foi possível carregar a agenda.' });
@@ -510,16 +537,141 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
     if (!VALID_UUID_RE.test(req.params.id)) return res.status(400).json({ error: 'Horário inválido.' });
 
     const archiveFrom = isValidIsoDate(req.body?.archivedOn) ? req.body.archivedOn : todaySaoPaulo();
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 160) : '';
     try {
       const r = await pool.query(
-        `UPDATE lb_agenda.slots SET archived_on = $3::date WHERE id = $1 AND organization_id = $2 RETURNING *`,
-        [req.params.id, scope.organizationId, archiveFrom]
+        `UPDATE lb_agenda.slots
+         SET archived_on = $3::date, paused_from = NULL, paused_until = NULL, pause_reason = $4
+         WHERE id = $1 AND organization_id = $2 RETURNING *`,
+        [req.params.id, scope.organizationId, archiveFrom, reason]
       );
       if (!r.rows.length) return res.status(404).json({ error: 'Horário não encontrado.' });
       res.json({ archived: true, slot: normalizeSlotRow(r.rows[0]) });
     } catch (err: any) {
       console.error('[Agenda] archive slot:', err?.message || err);
       res.status(503).json({ error: 'Não foi possível encerrar a recorrência.' });
+    }
+  });
+
+  // POST /api/agenda/unlink — pause (Férias/Viagem), indefinitely unlink, or reactivate student/slot(s)
+  router.post('/unlink', async (req: any, res) => {
+    const scope = resolveScope(req);
+    if (!scope || scope.supervision) return res.status(403).json({ error: 'Sem permissão para alterar a agenda.' });
+
+    const {
+      mode,
+      scopeType = 'slot',
+      slotId,
+      athleteId,
+      studentName,
+      pausedFrom,
+      pausedUntil,
+      effectiveFrom,
+      reason = '',
+    } = req.body || {};
+
+    if (mode !== 'temporary' && mode !== 'indefinite' && mode !== 'reactivate') {
+      return res.status(400).json({ error: 'Modo de desvinculação inválido.' });
+    }
+    if (scopeType !== 'slot' && scopeType !== 'student') {
+      return res.status(400).json({ error: 'Escopo inválido.' });
+    }
+    if (scopeType === 'slot' && (!slotId || !VALID_UUID_RE.test(slotId))) {
+      return res.status(400).json({ error: 'Horário inválido.' });
+    }
+    const cleanAthleteId = typeof athleteId === 'string' && athleteId.trim() ? athleteId.trim() : null;
+    const cleanName = typeof studentName === 'string' ? studentName.trim() : '';
+    if (scopeType === 'student' && !cleanAthleteId && !cleanName) {
+      return res.status(400).json({ error: 'Informe o aluno para desvincular.' });
+    }
+
+    const cleanReason = typeof reason === 'string' ? reason.trim().slice(0, 160) : '';
+    const today = todaySaoPaulo();
+
+    if (mode === 'temporary') {
+      if (!isValidIsoDate(pausedFrom) || !isValidIsoDate(pausedUntil)) {
+        return res.status(400).json({ error: 'Informe as datas de início e retorno da pausa.' });
+      }
+      if (pausedUntil < pausedFrom) {
+        return res.status(400).json({ error: 'A data de retorno deve ser igual ou posterior à data de início.' });
+      }
+    }
+    const archiveDate = isValidIsoDate(effectiveFrom) ? effectiveFrom : today;
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const targetSql =
+        scopeType === 'slot'
+          ? `SELECT id FROM lb_agenda.slots WHERE id = $1 AND organization_id = $2 FOR UPDATE`
+          : cleanAthleteId
+            ? `SELECT id FROM lb_agenda.slots WHERE organization_id = $1 AND athlete_id = $2 FOR UPDATE`
+            : `SELECT id FROM lb_agenda.slots WHERE organization_id = $1 AND athlete_id IS NULL AND lower(student_name) = lower($2) FOR UPDATE`;
+      const targetParams =
+        scopeType === 'slot'
+          ? [slotId, scope.organizationId]
+          : [scope.organizationId, cleanAthleteId || cleanName];
+
+      const targetsRes = await client.query(targetSql, targetParams);
+      const slotIds: string[] = targetsRes.rows.map((r: any) => r.id);
+      if (!slotIds.length) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Nenhum horário fixo encontrado para atualizar.' });
+      }
+
+      let updatedRes: any;
+      if (mode === 'temporary') {
+        updatedRes = await client.query(
+          `UPDATE lb_agenda.slots
+           SET paused_from = $3::date, paused_until = $4::date, pause_reason = $5, archived_on = NULL
+           WHERE organization_id = $1 AND id = ANY($2::uuid[])
+           RETURNING *`,
+          [scope.organizationId, slotIds, pausedFrom, pausedUntil, cleanReason || 'Pausa temporária']
+        );
+        await client.query(
+          `DELETE FROM lb_agenda.sessions
+           WHERE organization_id = $1 AND slot_id = ANY($2::uuid[])
+             AND session_date BETWEEN $3::date AND $4::date
+             AND status = 'scheduled' AND closing_id IS NULL`,
+          [scope.organizationId, slotIds, pausedFrom, pausedUntil]
+        );
+      } else if (mode === 'indefinite') {
+        updatedRes = await client.query(
+          `UPDATE lb_agenda.slots
+           SET archived_on = $3::date, paused_from = NULL, paused_until = NULL, pause_reason = $4
+           WHERE organization_id = $1 AND id = ANY($2::uuid[])
+           RETURNING *`,
+          [scope.organizationId, slotIds, archiveDate, cleanReason || 'Desvinculado por tempo indeterminado']
+        );
+        await client.query(
+          `DELETE FROM lb_agenda.sessions
+           WHERE organization_id = $1 AND slot_id = ANY($2::uuid[])
+             AND session_date >= $3::date
+             AND status = 'scheduled' AND closing_id IS NULL`,
+          [scope.organizationId, slotIds, archiveDate]
+        );
+      } else {
+        updatedRes = await client.query(
+          `UPDATE lb_agenda.slots
+           SET archived_on = NULL, paused_from = NULL, paused_until = NULL, pause_reason = ''
+           WHERE organization_id = $1 AND id = ANY($2::uuid[])
+           RETURNING *`,
+          [scope.organizationId, slotIds]
+        );
+      }
+
+      await client.query('COMMIT');
+      res.json({
+        updatedCount: updatedRes.rows.length,
+        slots: updatedRes.rows.map(normalizeSlotRow),
+      });
+    } catch (err: any) {
+      await client.query('ROLLBACK').catch(() => {});
+      console.error('[Agenda] unlink error:', err?.message || err);
+      res.status(503).json({ error: 'Não foi possível atualizar o vínculo do aluno.' });
+    } finally {
+      client.release();
     }
   });
 

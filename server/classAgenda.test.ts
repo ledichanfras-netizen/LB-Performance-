@@ -251,3 +251,79 @@ test('agenda enforces coach role, supervision read-only, and organization scope'
     await fx.close();
   }
 });
+
+test('agenda supports temporary pause (Férias/Viagem), indefinite unlink, and reactivation', async () => {
+  const fx = await createAgendaFixture();
+  try {
+    const created = await fx.reqJson('/slots', 'POST', {
+      athleteId: 'ath-1',
+      studentName: 'João Silva',
+      weekdays: [1, 3],
+      startTime: '08:00',
+      priceCents: 9000,
+      activeFrom: '2026-12-01',
+    });
+    assert.equal(created.status, 201);
+    const monSlot = created.json.slots.find((s: any) => s.weekday === 1);
+
+    // Mark Dec 7 completed before pausing
+    const marked = await fx.reqJson('/mark', 'POST', {
+      slotId: monSlot.id,
+      sessionDate: '2026-12-07',
+      status: 'completed',
+    });
+    assert.equal(marked.status, 200);
+
+    // Temporary pause (Férias) from Dec 14 to Dec 25 across all student slots
+    const paused = await fx.reqJson('/unlink', 'POST', {
+      mode: 'temporary',
+      scopeType: 'student',
+      athleteId: 'ath-1',
+      studentName: 'João Silva',
+      pausedFrom: '2026-12-14',
+      pausedUntil: '2026-12-25',
+      reason: 'Férias',
+    });
+    assert.equal(paused.status, 200);
+    assert.equal(paused.json.updatedCount, 2);
+
+    // Week inside pause (Dec 14..20) has 0 events; prior Dec 7 still shows in earlier week
+    const pausedWeek = await fx.reqJson('/range?start=2026-12-14&end=2026-12-20');
+    assert.equal(pausedWeek.json.events.length, 0);
+    const priorWeek = await fx.reqJson('/range?start=2026-12-07&end=2026-12-13');
+    assert.equal(priorWeek.json.events.some((e: any) => e.sessionDate === '2026-12-07' && e.status === 'completed'), true);
+
+    // Week after pause (Dec 28..Jan 3) resumes automatically
+    const resumedWeek = await fx.reqJson('/range?start=2026-12-28&end=2027-01-03');
+    assert.equal(resumedWeek.json.events.length, 2);
+
+    // Indefinite unlink starting Dec 28
+    const unlinked = await fx.reqJson('/unlink', 'POST', {
+      mode: 'indefinite',
+      scopeType: 'student',
+      athleteId: 'ath-1',
+      studentName: 'João Silva',
+      effectiveFrom: '2026-12-28',
+      reason: 'Parou de treinar',
+    });
+    assert.equal(unlinked.status, 200);
+
+    const afterUnlink = await fx.reqJson('/range?start=2026-12-28&end=2027-01-03');
+    assert.equal(afterUnlink.json.events.length, 0);
+    assert.equal(afterUnlink.json.allSlots.length, 2);
+
+    // Reactivate student
+    const reactivated = await fx.reqJson('/unlink', 'POST', {
+      mode: 'reactivate',
+      scopeType: 'student',
+      athleteId: 'ath-1',
+      studentName: 'João Silva',
+    });
+    assert.equal(reactivated.status, 200);
+
+    const afterReactivate = await fx.reqJson('/range?start=2026-12-28&end=2027-01-03');
+    assert.equal(afterReactivate.json.events.length, 2);
+  } finally {
+    await fx.close();
+  }
+});

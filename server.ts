@@ -43,7 +43,6 @@ import path from 'path';
 import fs from 'fs/promises';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import { createServer as createViteServer } from 'vite';
 import jwt from 'jsonwebtoken';
 
 import { createClient } from '@supabase/supabase-js';
@@ -2279,59 +2278,68 @@ async function runSetup(retries = 1) {
 }
 
 async function startServer() {
-  // Configuração do banco em segundo plano para não travar o início do servidor
-  runSetup()
-    .then(() => ensureSportsSchemaOnce(pool))
-    .catch(e => console.error("Falha na configuração inicial do banco de dados:", e));
-  
   const distPath = path.join(__dirname, 'dist');
   const indexPath = path.join(distPath, 'index.html');
   console.log(`Diretório atual (__dirname): ${__dirname}`);
   console.log(`Caminho esperado do index.html: ${indexPath}`);
-  
+
   // Respeita estritamente o NODE_ENV para permitir o funcionamento correto do Vite em desenvolvimento
   const isProd = process.env.NODE_ENV === 'production';
   console.log(`Modo de execução: ${isProd ? 'PRODUÇÃO' : 'DESENVOLVIMENTO'}`);
   console.log(`NODE_ENV: ${process.env.NODE_ENV || 'não definido'}`);
-  
+
+  let vitePromise: Promise<any> | null = null;
+  const getVite = () => {
+    if (!vitePromise) {
+      console.log("Iniciando Vite Middleware...");
+      vitePromise = import('vite')
+        .then(({ createServer: createViteServer }) =>
+          createViteServer({
+            server: {
+              middlewareMode: true,
+              hmr: false,
+              ws: false,
+              allowedHosts: true
+            },
+            appType: 'spa',
+          })
+        )
+        .then((vite) => {
+          console.log("[SERVIÇO] Vite Middleware pronto.");
+          return vite;
+        })
+        .catch((e) => {
+          console.error("[SERVIÇO] Erro ao iniciar Vite Middleware:", e);
+          vitePromise = null;
+          throw e;
+        });
+    }
+    return vitePromise;
+  };
+
   if (!isProd) {
-    console.log("Iniciando Vite Middleware...");
-    const vitePromise = createViteServer({
-      server: { 
-        middlewareMode: true,
-        hmr: false,
-        ws: false,
-        allowedHosts: true
-      },
-      appType: 'spa',
-    }).then((vite) => {
-      console.log("[SERVIÇO] Vite Middleware pronto.");
-      return vite;
-    });
-    vitePromise.catch((e) => {
-      console.error("[SERVIÇO] Erro ao iniciar Vite Middleware:", e);
-    });
+    getVite().catch(() => {});
 
     app.use(async (req, res, next) => {
       if (req.originalUrl.startsWith('/api')) return next();
       try {
-        const vite = await vitePromise;
+        const vite = await getVite();
         vite.middlewares(req, res, next);
       } catch (e) {
         next(e);
       }
     });
-    
+
     app.use('*', async (req, res, next) => {
       const url = req.originalUrl;
       if (url.startsWith('/api')) {
         return res.status(404).json({ error: 'Rota da API não encontrada.' });
       }
       try {
-        const vite = await vitePromise;
+        const vite = await getVite();
         let template = await fs.readFile(path.resolve(__dirname, 'index.html'), 'utf-8');
         template = await vite.transformIndexHtml(url, template);
-        
+
         const envScript = `
           <script>
             window.ENV = {
@@ -2341,8 +2349,8 @@ async function startServer() {
           </script>
         `;
         template = template.replace('<head>', `<head>\n${envScript}`);
-        
-        res.status(200).set({ 
+
+        res.status(200).set({
           'Content-Type': 'text/html',
           'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
           'Pragma': 'no-cache',
@@ -2350,7 +2358,7 @@ async function startServer() {
         }).end(template);
       } catch (e) {
         try {
-          const vite = await vitePromise;
+          const vite = await getVite();
           vite.ssrFixStacktrace(e as Error);
         } catch {}
         next(e);
@@ -2358,7 +2366,7 @@ async function startServer() {
     });
   } else {
     console.log(`Servindo arquivos estáticos de: ${distPath}`);
-    
+
     // Serve static assets EXCEPT index.html since we handle index.html below
     app.use(express.static(distPath, {
       index: false,
@@ -2372,7 +2380,7 @@ async function startServer() {
         }
       }
     }));
-    
+
     // Rota catch-all para o SPA com injeção de variáveis de ambiente
     app.get('*', async (req, res) => {
       if (req.originalUrl.startsWith('/api')) {
@@ -2418,6 +2426,18 @@ async function startServer() {
     console.log(`[SERVIÇO] Servidor Iniciado`);
     console.log(`[SERVIÇO] Host: ${host} | Porta: ${port}`);
     console.log(`[SERVIÇO] Modo: ${isProd ? 'PRODUÇÃO' : 'DESENVOLVIMENTO'}`);
+
+    // Configuração do banco em segundo plano após Vite/HTTP estarem prontos para não competir no boot
+    const startDbSetup = () => {
+      runSetup()
+        .then(() => ensureSportsSchemaOnce(pool))
+        .catch(e => console.error("Falha na configuração inicial do banco de dados:", e));
+    };
+    if (!isProd) {
+      getVite().finally(startDbSetup);
+    } else {
+      startDbSetup();
+    }
   });
   httpServer.on('error', (err: any) => {
     console.error(`[SERVIÇO] Falha ao iniciar servidor em ${host}:${port}:`, err?.message || err);

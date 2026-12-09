@@ -19,6 +19,9 @@ CREATE TABLE IF NOT EXISTS lb_agenda.slots (
   note text NOT NULL DEFAULT '',
   active_from date NOT NULL,
   archived_on date,
+  paused_from date,
+  paused_until date,
+  pause_reason text NOT NULL DEFAULT '',
   created_by text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );

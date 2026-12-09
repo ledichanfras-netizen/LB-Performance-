@@ -1,17 +1,22 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   CalendarCheck2,
   CalendarDays,
+  CalendarOff,
   Check,
   ChevronLeft,
   ChevronRight,
   Clock,
   DollarSign,
   Edit3,
+  Pause,
+  Play,
   Plus,
   Repeat,
   Search,
   Trash2,
+  UserMinus,
   Users,
   Wallet,
   X,
@@ -55,6 +60,17 @@ interface AgendaSlot {
   note: string;
   activeFrom: string;
   archivedOn: string | null;
+  pausedFrom: string | null;
+  pausedUntil: string | null;
+  pauseReason: string;
+}
+
+function normalizeSearchText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLocaleLowerCase('pt-BR')
+    .trim();
 }
 
 interface AgendaStudentOption {
@@ -245,6 +261,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
 
   const [events, setEvents] = useState<AgendaEvent[]>([]);
   const [slots, setSlots] = useState<AgendaSlot[]>([]);
+  const [allSlots, setAllSlots] = useState<AgendaSlot[]>([]);
   const [apiStudents, setApiStudents] = useState<AgendaStudentOption[]>([]);
   const [summary, setSummary] = useState<MonthlySummaryPayload | null>(null);
 
@@ -254,6 +271,9 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
   const [studentInputMode, setStudentInputMode] = useState<'existing' | 'custom'>('existing');
   const [formAthleteId, setFormAthleteId] = useState<string>('');
   const [formCustomName, setFormCustomName] = useState<string>('');
+  const [studentSearchQuery, setStudentSearchQuery] = useState<string>('');
+  const [showStudentDropdown, setShowStudentDropdown] = useState<boolean>(false);
+  const studentSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [formWeekdays, setFormWeekdays] = useState<number[]>([1, 3, 5]);
   const [formSingleDate, setFormSingleDate] = useState<string>(today);
   const [formStartTime, setFormStartTime] = useState<string>('08:00');
@@ -272,6 +292,22 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
 
   // Fixed Slots Drawer / Modal
   const [showSlotsModal, setShowSlotsModal] = useState(false);
+
+  // Unlink / Pause Modal (Férias, Viagem ou Tempo Indeterminado)
+  const [unlinkTarget, setUnlinkTarget] = useState<{
+    slotId: string | null;
+    athleteId: string | null;
+    studentName: string;
+    weekdayLabel?: string;
+    startTime?: string;
+    activeSlotCount: number;
+  } | null>(null);
+  const [unlinkScope, setUnlinkScope] = useState<'student' | 'slot'>('student');
+  const [unlinkMode, setUnlinkMode] = useState<'temporary' | 'indefinite'>('temporary');
+  const [unlinkPausedFrom, setUnlinkPausedFrom] = useState<string>(today);
+  const [unlinkPausedUntil, setUnlinkPausedUntil] = useState<string>(() => addDaysIso(today, 7));
+  const [unlinkEffectiveFrom, setUnlinkEffectiveFrom] = useState<string>(today);
+  const [unlinkReason, setUnlinkReason] = useState<string>('Férias');
 
   // Closing Payment Modal
   const [closingTarget, setClosingTarget] = useState<StudentMonthlySummary | null>(null);
@@ -319,6 +355,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
       const data = await apiFetch(`range?start=${activeRange.start}&end=${activeRange.end}`);
       setEvents(data.events || []);
       setSlots(data.slots || []);
+      setAllSlots(data.allSlots || data.slots || []);
       setApiStudents(data.students || []);
     } catch (err: any) {
       setErrorMsg(err.message || 'Erro ao carregar agenda.');
@@ -388,6 +425,28 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
     return map;
   }, [filteredEvents]);
 
+  const quickSearchStudents = useMemo(() => {
+    const q = normalizeSearchText(studentSearchQuery);
+    if (!q) return mergedStudents.slice(0, 40);
+    const prefixMatches: AgendaStudentOption[] = [];
+    const containsMatches: AgendaStudentOption[] = [];
+    for (const s of mergedStudents) {
+      const normName = normalizeSearchText(s.name);
+      const normMod = normalizeSearchText(s.modality || '');
+      if (normName.startsWith(q)) {
+        prefixMatches.push(s);
+      } else if (normName.includes(q) || normMod.includes(q)) {
+        containsMatches.push(s);
+      }
+    }
+    return [...prefixMatches, ...containsMatches].slice(0, 40);
+  }, [mergedStudents, studentSearchQuery]);
+
+  const selectedStudentObj = useMemo(() => {
+    if (!formAthleteId) return null;
+    return mergedStudents.find((s) => (s.athleteId ? `ath:${s.athleteId}` : `name:${s.name}`) === formAthleteId) || null;
+  }, [mergedStudents, formAthleteId]);
+
   const openCreateForDate = (dateIso?: string, prefillTime?: string) => {
     if (readOnly) {
       toast.error('Modo supervisão somente leitura.');
@@ -397,26 +456,41 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
     const wd = new Date(`${targetDate}T12:00:00Z`).getUTCDay();
     setCreateMode('recurring');
     setStudentInputMode(mergedStudents.length > 0 ? 'existing' : 'custom');
-    const first = mergedStudents[0];
-    setFormAthleteId(first ? (first.athleteId ? `ath:${first.athleteId}` : `name:${first.name}`) : '');
+    setFormAthleteId('');
     setFormCustomName('');
+    setStudentSearchQuery('');
+    setShowStudentDropdown(false);
     setFormWeekdays([wd]);
     setFormSingleDate(targetDate);
     setFormStartTime(prefillTime || '08:00');
     setFormDuration('60');
-    setFormPrice(first && first.defaultPriceCents > 0 ? formatInputMoney(first.defaultPriceCents) : '80,00');
+    setFormPrice('80,00');
     setFormColor('emerald');
     setFormNote('');
     setFormInitialStatus('scheduled');
     setShowCreateModal(true);
   };
 
-  const handleStudentSelectChange = (val: string) => {
+  const handleSelectQuickStudent = (student: AgendaStudentOption) => {
+    const val = student.athleteId ? `ath:${student.athleteId}` : `name:${student.name}`;
+    setStudentInputMode('existing');
     setFormAthleteId(val);
-    const found = mergedStudents.find((s) => (s.athleteId ? `ath:${s.athleteId}` : `name:${s.name}`) === val);
-    if (found && found.defaultPriceCents > 0) {
-      setFormPrice(formatInputMoney(found.defaultPriceCents));
+    setFormCustomName('');
+    setStudentSearchQuery(student.name);
+    setShowStudentDropdown(false);
+    if (student.defaultPriceCents > 0) {
+      setFormPrice(formatInputMoney(student.defaultPriceCents));
     }
+  };
+
+  const handleUseCustomFromSearch = (name: string) => {
+    const clean = name.trim();
+    if (!clean) return;
+    setStudentInputMode('custom');
+    setFormAthleteId('');
+    setFormCustomName(clean);
+    setStudentSearchQuery(clean);
+    setShowStudentDropdown(false);
   };
 
   const handleMarkStatus = async (ev: AgendaEvent, nextStatus: SessionStatus) => {
@@ -462,13 +536,28 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
     let studentName = '';
 
     if (studentInputMode === 'existing') {
-      const found = mergedStudents.find((s) => (s.athleteId ? `ath:${s.athleteId}` : `name:${s.name}`) === formAthleteId);
+      const found = selectedStudentObj;
       if (!found) {
-        toast.error('Selecione um aluno ou mude para "Novo aluno avulso".');
-        return;
+        const typed = studentSearchQuery.trim();
+        if (typed) {
+          const exact = mergedStudents.find((s) => normalizeSearchText(s.name) === normalizeSearchText(typed));
+          if (exact) {
+            athleteId = exact.athleteId;
+            studentName = exact.name;
+          } else {
+            toast.error('Selecione o aluno na lista ou clique em "+ Usar como aluno avulso".');
+            setShowStudentDropdown(true);
+            return;
+          }
+        } else {
+          toast.error('Digite ou selecione um aluno ou atleta.');
+          setShowStudentDropdown(true);
+          return;
+        }
+      } else {
+        athleteId = found.athleteId;
+        studentName = found.name;
       }
-      athleteId = found.athleteId;
-      studentName = found.name;
     } else {
       studentName = formCustomName.trim();
       if (!studentName) {
@@ -607,20 +696,96 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
     }
   };
 
-  const handleArchiveSlot = async (slotId: string, label: string) => {
-    if (readOnly) return;
-    setBusyKey(`archive-${slotId}`);
+  const openUnlinkModal = (opts: {
+    slotId: string | null;
+    athleteId: string | null;
+    studentName: string;
+    weekdayLabel?: string;
+    startTime?: string;
+    existingSlot?: AgendaSlot;
+  }) => {
+    const matchingActive = allSlots.filter(
+      (s) =>
+        !s.archivedOn &&
+        (opts.athleteId
+          ? s.athleteId === opts.athleteId
+          : !s.athleteId && s.studentName.toLocaleLowerCase('pt-BR') === opts.studentName.toLocaleLowerCase('pt-BR'))
+    );
+    setUnlinkTarget({
+      slotId: opts.slotId,
+      athleteId: opts.athleteId,
+      studentName: opts.studentName,
+      weekdayLabel: opts.weekdayLabel,
+      startTime: opts.startTime,
+      activeSlotCount: matchingActive.length,
+    });
+    setUnlinkScope(matchingActive.length > 1 || !opts.slotId ? 'student' : 'slot');
+    setUnlinkMode('temporary');
+    setUnlinkPausedFrom(opts.existingSlot?.pausedFrom || today);
+    setUnlinkPausedUntil(opts.existingSlot?.pausedUntil || addDaysIso(today, 7));
+    setUnlinkEffectiveFrom(today);
+    setUnlinkReason(opts.existingSlot?.pauseReason || 'Férias');
+  };
+
+  const handleUnlinkSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!unlinkTarget || readOnly) return;
+    if (unlinkMode === 'temporary' && unlinkPausedUntil < unlinkPausedFrom) {
+      toast.error('A data de retorno deve ser igual ou posterior à data de início.');
+      return;
+    }
+
+    setBusyKey('unlink-submit');
     try {
-      await apiFetch(`slots/${slotId}/archive`, {
+      await apiFetch('unlink', {
         method: 'POST',
-        body: JSON.stringify({ archivedOn: today }),
+        body: JSON.stringify({
+          mode: unlinkMode,
+          scopeType: unlinkScope,
+          slotId: unlinkTarget.slotId,
+          athleteId: unlinkTarget.athleteId,
+          studentName: unlinkTarget.studentName,
+          pausedFrom: unlinkMode === 'temporary' ? unlinkPausedFrom : undefined,
+          pausedUntil: unlinkMode === 'temporary' ? unlinkPausedUntil : undefined,
+          effectiveFrom: unlinkMode === 'indefinite' ? unlinkEffectiveFrom : undefined,
+          reason: unlinkReason.trim(),
+        }),
       });
-      toast.success(`Horário fixo encerrado (${label}). Histórico passado preservado.`);
+      if (unlinkMode === 'temporary') {
+        toast.success(
+          `Pausa registrada para ${unlinkTarget.studentName} (${formatBrDate(unlinkPausedFrom)} a ${formatBrDate(unlinkPausedUntil)}).`
+        );
+      } else {
+        toast.success(`${unlinkTarget.studentName} desvinculado por tempo indeterminado. Histórico preservado.`);
+      }
+      setUnlinkTarget(null);
       setEditingEvent(null);
       await loadRange();
       loadSummary().catch(() => {});
     } catch (err: any) {
-      toast.error(err.message || 'Erro ao encerrar horário.');
+      toast.error(err.message || 'Erro ao atualizar vínculo do aluno.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleReactivateSlot = async (slot: AgendaSlot) => {
+    if (readOnly) return;
+    setBusyKey(`reactivate-${slot.id}`);
+    try {
+      await apiFetch('unlink', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: 'reactivate',
+          scopeType: 'slot',
+          slotId: slot.id,
+        }),
+      });
+      toast.success(`Horário de ${slot.studentName} reativado!`);
+      await loadRange();
+      loadSummary().catch(() => {});
+    } catch (err: any) {
+      toast.error(err.message || 'Erro ao reativar horário.');
     } finally {
       setBusyKey(null);
     }
@@ -1367,542 +1532,941 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
       )}
 
       {/* MODAL: NOVO HORÁRIO FIXO OU AULA AVULSA */}
-      {showCreateModal && (
-        <div
-          className="lb-agenda-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Novo horário ou aula"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowCreateModal(false);
-          }}
-        >
-          <div className="lb-agenda-modal-card">
-            <div className="flex items-start justify-between gap-3 pb-3 border-b lb-agenda-divider">
-              <div>
-                <h3 className="text-lg font-black">Adicionar na Agenda</h3>
-                <p className="text-xs opacity-75">
-                  Configure os dias fixos da semana do aluno ou lance uma aula avulsa.
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Fechar"
-                onClick={() => setShowCreateModal(false)}
-                className="lb-agenda-icon-btn"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreateSubmit} className="space-y-4 pt-4">
-              {/* Type Selector */}
-              <div className="grid grid-cols-2 gap-2">
+      {showCreateModal &&
+        createPortal(
+          <div
+            className="lb-agenda-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Novo horário ou aula"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setShowCreateModal(false);
+            }}
+          >
+            <div className="lb-agenda-modal-card">
+              <div className="lb-agenda-modal-head flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-lg font-black">Adicionar na Agenda</h3>
+                  <p className="text-xs opacity-75">
+                    Configure os dias fixos da semana do aluno ou lance uma aula avulsa.
+                  </p>
+                </div>
                 <button
                   type="button"
-                  onClick={() => setCreateMode('recurring')}
-                  className={`lb-agenda-choice-btn ${createMode === 'recurring' ? 'is-active' : ''}`}
+                  aria-label="Fechar"
+                  onClick={() => setShowCreateModal(false)}
+                  className="lb-agenda-icon-btn"
                 >
-                  <Repeat className="w-4 h-4 shrink-0" />
-                  <div className="text-left">
-                    <span className="block text-xs font-black">Horário Fixo Semanal</span>
-                    <span className="block text-[10px] opacity-75">Repete toda semana</span>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCreateMode('single')}
-                  className={`lb-agenda-choice-btn ${createMode === 'single' ? 'is-active' : ''}`}
-                >
-                  <CalendarDays className="w-4 h-4 shrink-0" />
-                  <div className="text-left">
-                    <span className="block text-xs font-black">Aula Avulsa / Extra</span>
-                    <span className="block text-[10px] opacity-75">Data única</span>
-                  </div>
+                  <X className="w-4 h-4" />
                 </button>
               </div>
 
-              {/* Student Selection */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold uppercase tracking-wider opacity-80">
-                    Aluno ou Atleta
-                  </label>
+              <form onSubmit={handleCreateSubmit} className="lb-agenda-modal-form">
+                <div className="lb-agenda-modal-body space-y-4">
+                  {/* Type Selector */}
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCreateMode('recurring')}
+                      className={`lb-agenda-choice-btn ${createMode === 'recurring' ? 'is-active' : ''}`}
+                    >
+                      <Repeat className="w-4 h-4 shrink-0" />
+                      <div className="text-left">
+                        <span className="block text-xs font-black">Horário Fixo Semanal</span>
+                        <span className="block text-[10px] opacity-75">Repete toda semana</span>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCreateMode('single')}
+                      className={`lb-agenda-choice-btn ${createMode === 'single' ? 'is-active' : ''}`}
+                    >
+                      <CalendarDays className="w-4 h-4 shrink-0" />
+                      <div className="text-left">
+                        <span className="block text-xs font-black">Aula Avulsa / Extra</span>
+                        <span className="block text-[10px] opacity-75">Data única</span>
+                      </div>
+                    </button>
+                  </div>
+
+                  {/* Student Quick Search Combobox */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="agenda-student-search" className="text-xs font-bold uppercase tracking-wider opacity-80">
+                        Aluno ou Atleta
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStudentInputMode((m) => (m === 'existing' ? 'custom' : 'existing'));
+                          setShowStudentDropdown(false);
+                        }}
+                        className="text-xs font-bold text-emerald-400 hover:underline flex items-center gap-1"
+                      >
+                        <Users className="w-3.5 h-3.5" />
+                        {studentInputMode === 'existing' ? 'Digitar novo aluno avulso' : 'Pesquisar aluno cadastrado'}
+                      </button>
+                    </div>
+
+                    {studentInputMode === 'existing' && mergedStudents.length > 0 ? (
+                      <div className="relative">
+                        <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 opacity-55 pointer-events-none" />
+                        <input
+                          ref={studentSearchInputRef}
+                          id="agenda-student-search"
+                          type="text"
+                          value={studentSearchQuery}
+                          onFocus={() => setShowStudentDropdown(true)}
+                          onBlur={() => setTimeout(() => setShowStudentDropdown(false), 150)}
+                          onChange={(e) => {
+                            setStudentSearchQuery(e.target.value);
+                            setFormAthleteId('');
+                            setShowStudentDropdown(true);
+                          }}
+                          placeholder="Digite o início do nome para buscar..."
+                          className="lb-agenda-input w-full pl-9 pr-9"
+                          autoComplete="off"
+                        />
+                        {studentSearchQuery && (
+                          <button
+                            type="button"
+                            aria-label="Limpar busca de aluno"
+                            onClick={() => {
+                              setStudentSearchQuery('');
+                              setFormAthleteId('');
+                              setShowStudentDropdown(true);
+                              studentSearchInputRef.current?.focus();
+                            }}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 opacity-65 hover:opacity-100"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        )}
+
+                        {showStudentDropdown && (
+                          <div className="lb-agenda-search-dropdown" role="listbox" aria-label="Lista de alunos">
+                            {quickSearchStudents.length === 0 ? (
+                              <div className="px-3 py-2 text-xs opacity-70">
+                                Nenhum aluno cadastrado encontrado com “{studentSearchQuery}”.
+                              </div>
+                            ) : (
+                              quickSearchStudents.map((s) => {
+                                const val = s.athleteId ? `ath:${s.athleteId}` : `name:${s.name}`;
+                                const isSelected = formAthleteId === val;
+                                return (
+                                  <button
+                                    key={val}
+                                    type="button"
+                                    role="option"
+                                    aria-selected={isSelected}
+                                    onMouseDown={(ev) => ev.preventDefault()}
+                                    onClick={() => handleSelectQuickStudent(s)}
+                                    className={`lb-agenda-search-option ${isSelected ? 'is-selected' : ''}`}
+                                  >
+                                    <span className="truncate font-bold">
+                                      {s.name}
+                                      <span className="font-normal opacity-70 ml-1.5">
+                                        · {s.modality ? s.modality : s.isAthlete ? 'Atleta' : 'Aluno Agenda'}
+                                      </span>
+                                    </span>
+                                    {s.defaultPriceCents > 0 && (
+                                      <span className="text-xs font-bold tabular-nums opacity-80 shrink-0">
+                                        {formatMoney(s.defaultPriceCents)}
+                                      </span>
+                                    )}
+                                  </button>
+                                );
+                              })
+                            )}
+
+                            {studentSearchQuery.trim().length > 0 && (
+                              <button
+                                type="button"
+                                onMouseDown={(ev) => ev.preventDefault()}
+                                onClick={() => handleUseCustomFromSearch(studentSearchQuery)}
+                                className="lb-agenda-search-option border-t lb-agenda-divider font-bold text-emerald-400"
+                              >
+                                <span>+ Usar “{studentSearchQuery.trim()}” como aluno avulso</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <input
+                        id="agenda-student-search"
+                        type="text"
+                        value={formCustomName}
+                        onChange={(e) => setFormCustomName(e.target.value)}
+                        placeholder="Nome do aluno (ex.: Maria Clara)"
+                        className="lb-agenda-input w-full"
+                        required
+                      />
+                    )}
+                  </div>
+
+                  {/* Days or Single Date */}
+                  {createMode === 'recurring' ? (
+                    <div className="space-y-2">
+                      <label className="text-xs font-bold uppercase tracking-wider opacity-80 block">
+                        Dias da semana
+                      </label>
+                      <div className="grid grid-cols-7 gap-1.5">
+                        {WEEKDAY_LABELS_MON_FIRST.map((w) => {
+                          const active = formWeekdays.includes(w.weekday);
+                          return (
+                            <button
+                              key={w.weekday}
+                              type="button"
+                              onClick={() =>
+                                setFormWeekdays((prev) =>
+                                  prev.includes(w.weekday)
+                                    ? prev.filter((x) => x !== w.weekday)
+                                    : [...prev, w.weekday]
+                                )
+                              }
+                              className={`lb-agenda-daychip ${active ? 'is-active' : ''}`}
+                            >
+                              {w.short}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid sm:grid-cols-2 gap-3">
+                      <label className="block space-y-1">
+                        <span className="text-xs font-bold uppercase tracking-wider opacity-80">Data da aula</span>
+                        <BrazilianDateInput
+                          value={formSingleDate}
+                          onChange={setFormSingleDate}
+                          className="lb-agenda-input w-full"
+                          required
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-xs font-bold uppercase tracking-wider opacity-80">Status inicial</span>
+                        <select
+                          value={formInitialStatus}
+                          onChange={(e) => setFormInitialStatus(e.target.value as 'scheduled' | 'completed')}
+                          className="lb-agenda-input w-full"
+                        >
+                          <option value="scheduled">Agendada (Pendente)</option>
+                          <option value="completed">Já realizada (Aula OK)</option>
+                        </select>
+                      </label>
+                    </div>
+                  )}
+
+                  {/* Time, Duration, Price */}
+                  <div className="grid grid-cols-3 gap-2.5">
+                    <label className="block space-y-1">
+                      <span className="text-xs font-bold uppercase tracking-wider opacity-80">Horário</span>
+                      <input
+                        type="time"
+                        value={formStartTime}
+                        onChange={(e) => setFormStartTime(e.target.value)}
+                        className="lb-agenda-input w-full tabular-nums"
+                        required
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-bold uppercase tracking-wider opacity-80">Duração</span>
+                      <select
+                        value={formDuration}
+                        onChange={(e) => setFormDuration(e.target.value)}
+                        className="lb-agenda-input w-full"
+                      >
+                        <option value="30">30 min</option>
+                        <option value="45">45 min</option>
+                        <option value="60">60 min</option>
+                        <option value="75">75 min</option>
+                        <option value="90">90 min</option>
+                        <option value="120">2 horas</option>
+                      </select>
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-bold uppercase tracking-wider opacity-80">Valor / Aula</span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={formPrice}
+                        onChange={(e) => setFormPrice(e.target.value)}
+                        placeholder="80,00"
+                        className="lb-agenda-input w-full tabular-nums"
+                        required
+                      />
+                    </label>
+                  </div>
+
+                  {/* Color + Note */}
+                  <div className="grid sm:grid-cols-[auto_1fr] gap-3 items-end">
+                    <div className="space-y-1">
+                      <span className="text-xs font-bold uppercase tracking-wider opacity-80 block">Cor na Agenda</span>
+                      <div className="flex items-center gap-2 py-1.5">
+                        {COLOR_OPTIONS.map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            aria-label={c.label}
+                            onClick={() => setFormColor(c.id)}
+                            className={`w-6 h-6 rounded-full ${c.dot} transition-transform ${
+                              formColor === c.id ? 'ring-2 ring-white ring-offset-2 ring-offset-slate-900 scale-110' : 'opacity-65 hover:opacity-100'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-bold uppercase tracking-wider opacity-80">Observação (Opcional)</span>
+                      <input
+                        type="text"
+                        maxLength={250}
+                        value={formNote}
+                        onChange={(e) => setFormNote(e.target.value)}
+                        placeholder="Ex.: Personal Quadra 1 / Mensalista"
+                        className="lb-agenda-input w-full"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <div className="lb-agenda-modal-footer">
                   <button
                     type="button"
-                    onClick={() => setStudentInputMode((m) => (m === 'existing' ? 'custom' : 'existing'))}
-                    className="text-xs font-bold text-emerald-400 hover:underline flex items-center gap-1"
+                    onClick={() => setShowCreateModal(false)}
+                    className="lb-agenda-nav-btn font-bold"
                   >
-                    <Users className="w-3.5 h-3.5" />
-                    {studentInputMode === 'existing' ? 'Digitar novo aluno avulso' : 'Escolher aluno cadastrado'}
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busyKey === 'create'}
+                    className="lb-agenda-primary-btn"
+                  >
+                    {busyKey === 'create' ? 'Salvando…' : createMode === 'recurring' ? 'Salvar Horário Fixo' : 'Salvar Aula'}
                   </button>
                 </div>
+              </form>
+            </div>
+          </div>,
+          document.body
+        )}
 
-                {studentInputMode === 'existing' && mergedStudents.length > 0 ? (
-                  <select
-                    value={formAthleteId}
-                    onChange={(e) => handleStudentSelectChange(e.target.value)}
-                    className="lb-agenda-input w-full"
-                    required
-                  >
-                    {mergedStudents.map((s) => {
-                      const val = s.athleteId ? `ath:${s.athleteId}` : `name:${s.name}`;
-                      return (
-                        <option key={val} value={val}>
-                          {s.name} {s.modality ? `· ${s.modality}` : s.isAthlete ? '' : '· Aluno Agenda'}
-                        </option>
-                      );
-                    })}
-                  </select>
-                ) : (
-                  <input
-                    type="text"
-                    value={formCustomName}
-                    onChange={(e) => setFormCustomName(e.target.value)}
-                    placeholder="Nome do aluno (ex.: Maria Clara)"
-                    className="lb-agenda-input w-full"
-                    required
-                  />
-                )}
+      {/* MODAL: EDITAR / DETALHES DA AULA */}
+      {editingEvent &&
+        createPortal(
+          <div
+            className="lb-agenda-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Editar aula"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setEditingEvent(null);
+            }}
+          >
+            <div className="lb-agenda-modal-card">
+              <div className="lb-agenda-modal-head flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-lg font-black">{editingEvent.studentName}</h3>
+                  <p className="text-xs opacity-75">
+                    {formatBrDate(editingEvent.sessionDate)} · {editingEvent.isRecurring ? 'Horário Fixo Semanal' : 'Aula Avulsa'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Fechar"
+                  onClick={() => setEditingEvent(null)}
+                  className="lb-agenda-icon-btn"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
 
-              {/* Days or Single Date */}
-              {createMode === 'recurring' ? (
-                <div className="space-y-2">
-                  <label className="text-xs font-bold uppercase tracking-wider opacity-80 block">
-                    Dias da semana
-                  </label>
-                  <div className="grid grid-cols-7 gap-1.5">
-                    {WEEKDAY_LABELS_MON_FIRST.map((w) => {
-                      const active = formWeekdays.includes(w.weekday);
-                      return (
-                        <button
-                          key={w.weekday}
-                          type="button"
-                          onClick={() =>
-                            setFormWeekdays((prev) =>
-                              prev.includes(w.weekday)
-                                ? prev.filter((x) => x !== w.weekday)
-                                : [...prev, w.weekday]
-                            )
-                          }
-                          className={`lb-agenda-daychip ${active ? 'is-active' : ''}`}
-                        >
-                          {w.short}
-                        </button>
-                      );
-                    })}
+              <form onSubmit={handleSaveEventEdit} className="lb-agenda-modal-form">
+                <div className="lb-agenda-modal-body space-y-4">
+                  <div className="grid grid-cols-3 gap-2.5">
+                    <label className="block space-y-1">
+                      <span className="text-xs font-bold uppercase tracking-wider opacity-80">Horário</span>
+                      <input
+                        type="time"
+                        value={editTime}
+                        onChange={(e) => setEditTime(e.target.value)}
+                        disabled={Boolean(editingEvent.closingId) || readOnly}
+                        className="lb-agenda-input w-full tabular-nums"
+                        required
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-bold uppercase tracking-wider opacity-80">Duração (m)</span>
+                      <input
+                        type="number"
+                        min={15}
+                        max={480}
+                        value={editDuration}
+                        onChange={(e) => setEditDuration(e.target.value)}
+                        disabled={Boolean(editingEvent.closingId) || readOnly}
+                        className="lb-agenda-input w-full tabular-nums"
+                        required
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-bold uppercase tracking-wider opacity-80">Valor (R$)</span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={editPrice}
+                        onChange={(e) => setEditPrice(e.target.value)}
+                        disabled={Boolean(editingEvent.closingId) || readOnly}
+                        className="lb-agenda-input w-full tabular-nums"
+                        required
+                      />
+                    </label>
                   </div>
-                </div>
-              ) : (
-                <div className="grid sm:grid-cols-2 gap-3">
+
                   <label className="block space-y-1">
-                    <span className="text-xs font-bold uppercase tracking-wider opacity-80">Data da aula</span>
+                    <span className="text-xs font-bold uppercase tracking-wider opacity-80">Observação</span>
+                    <input
+                      type="text"
+                      maxLength={250}
+                      value={editNote}
+                      onChange={(e) => setEditNote(e.target.value)}
+                      disabled={Boolean(editingEvent.closingId) || readOnly}
+                      className="lb-agenda-input w-full"
+                      placeholder="Anotação desta aula..."
+                    />
+                  </label>
+
+                  {!readOnly && !editingEvent.closingId && (
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t lb-agenda-divider">
+                      <button
+                        type="button"
+                        disabled={busyKey === 'delete-event'}
+                        onClick={() => handleRemoveSingleOccurrence(editingEvent)}
+                        className="text-xs font-bold text-rose-400 hover:text-rose-300 flex items-center gap-1 py-2 px-2"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        {editingEvent.isRecurring ? 'Desmarcar só este dia' : 'Excluir aula'}
+                      </button>
+                      {editingEvent.isRecurring && editingEvent.slotId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const slotObj = allSlots.find((s) => s.id === editingEvent.slotId);
+                            openUnlinkModal({
+                              slotId: editingEvent.slotId,
+                              athleteId: editingEvent.athleteId,
+                              studentName: editingEvent.studentName,
+                              weekdayLabel:
+                                WEEKDAY_NAME_BY_NUM[new Date(`${editingEvent.sessionDate}T12:00:00Z`).getUTCDay()],
+                              startTime: editingEvent.startTime,
+                              existingSlot: slotObj,
+                            });
+                          }}
+                          className="text-xs font-bold text-amber-400 hover:text-amber-300 flex items-center gap-1.5 py-2 px-2"
+                        >
+                          <CalendarOff className="w-3.5 h-3.5" />
+                          Pausar / Desvincular aluno
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="lb-agenda-modal-footer">
+                  <button
+                    type="button"
+                    onClick={() => setEditingEvent(null)}
+                    className="lb-agenda-nav-btn font-bold"
+                  >
+                    Fechar
+                  </button>
+                  {!readOnly && !editingEvent.closingId && (
+                    <button
+                      type="submit"
+                      disabled={busyKey === 'edit-event'}
+                      className="lb-agenda-primary-btn"
+                    >
+                      <Edit3 className="w-4 h-4" />
+                      Salvar alterações
+                    </button>
+                  )}
+                </div>
+              </form>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* MODAL: GERENCIAR HORÁRIOS FIXOS & PAUSAS */}
+      {showSlotsModal &&
+        createPortal(
+          <div
+            className="lb-agenda-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Horários fixos semanais"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setShowSlotsModal(false);
+            }}
+          >
+            <div className="lb-agenda-modal-card max-w-2xl">
+              <div className="lb-agenda-modal-head flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-lg font-black">Horários Fixos & Vínculos</h3>
+                  <p className="text-xs opacity-75">
+                    Gerencie horários ativos, pausas temporárias (férias/viagem) ou desvinculações.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Fechar"
+                  onClick={() => setShowSlotsModal(false)}
+                  className="lb-agenda-icon-btn"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="lb-agenda-modal-body space-y-5">
+                {(() => {
+                  const activeSlots = allSlots.filter((s) => !s.archivedOn && !(s.pausedFrom && s.pausedUntil && s.pausedUntil >= today));
+                  const pausedOrUnlinked = allSlots.filter(
+                    (s) => Boolean(s.archivedOn) || Boolean(s.pausedFrom && s.pausedUntil && s.pausedUntil >= today)
+                  );
+
+                  return (
+                    <>
+                      <div className="space-y-2.5">
+                        <h4 className="text-xs font-bold uppercase tracking-wider opacity-75">
+                          Ativos ({activeSlots.length})
+                        </h4>
+                        {activeSlots.length === 0 ? (
+                          <p className="text-sm opacity-75 py-4 text-center">
+                            Nenhum horário fixo ativo. Clique em “+ Novo Horário / Aula” para cadastrar.
+                          </p>
+                        ) : (
+                          activeSlots.map((s) => (
+                            <div key={s.id} className="lb-agenda-slot-row flex-wrap">
+                              <div className="min-w-0 flex-1">
+                                <p className="font-bold text-sm">
+                                  {s.studentName}{' '}
+                                  <span className="opacity-70 font-normal">
+                                    · {WEEKDAY_NAME_BY_NUM[s.weekday]} às {s.startTime} ({s.durationMinutes}m)
+                                  </span>
+                                </p>
+                                <p className="text-xs opacity-75 mt-0.5">
+                                  <span className="tabular-nums font-bold text-emerald-400">{formatMoney(s.priceCents)}</span>/aula
+                                  {s.note ? ` · ${s.note}` : ''}
+                                </p>
+                              </div>
+                              {!readOnly && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openUnlinkModal({
+                                      slotId: s.id,
+                                      athleteId: s.athleteId,
+                                      studentName: s.studentName,
+                                      weekdayLabel: WEEKDAY_NAME_BY_NUM[s.weekday],
+                                      startTime: s.startTime,
+                                      existingSlot: s,
+                                    })
+                                  }
+                                  className="text-xs font-bold text-amber-400 hover:text-amber-300 px-3 py-1.5 rounded-lg border border-amber-500/35 hover:bg-amber-500/10 flex items-center gap-1.5 shrink-0"
+                                >
+                                  <Pause className="w-3.5 h-3.5" />
+                                  Pausar / Desvincular
+                                </button>
+                              )}
+                            </div>
+                          ))
+                        )}
+                      </div>
+
+                      {pausedOrUnlinked.length > 0 && (
+                        <div className="space-y-2.5 pt-3 border-t lb-agenda-divider">
+                          <h4 className="text-xs font-bold uppercase tracking-wider opacity-75">
+                            Pausados / Desvinculados ({pausedOrUnlinked.length})
+                          </h4>
+                          {pausedOrUnlinked.map((s) => {
+                            const isTempPaused = Boolean(!s.archivedOn && s.pausedFrom && s.pausedUntil);
+                            return (
+                              <div key={s.id} className="lb-agenda-slot-row flex-wrap opacity-90">
+                                <div className="min-w-0 flex-1">
+                                  <p className="font-bold text-sm">
+                                    {s.studentName}{' '}
+                                    <span className="opacity-70 font-normal">
+                                      · {WEEKDAY_NAME_BY_NUM[s.weekday]} às {s.startTime}
+                                    </span>
+                                  </p>
+                                  <p className="text-xs mt-0.5">
+                                    {isTempPaused ? (
+                                      <span className="text-amber-400 font-bold">
+                                        Pausa temporária: {formatBrDate(s.pausedFrom!)} até {formatBrDate(s.pausedUntil!)}
+                                        {s.pauseReason ? ` (${s.pauseReason})` : ''}
+                                      </span>
+                                    ) : (
+                                      <span className="text-rose-400 font-bold">
+                                        Desvinculado por tempo indeterminado (desde {formatBrDate(s.archivedOn!)})
+                                        {s.pauseReason ? ` · ${s.pauseReason}` : ''}
+                                      </span>
+                                    )}
+                                  </p>
+                                </div>
+                                {!readOnly && (
+                                  <button
+                                    type="button"
+                                    disabled={busyKey === `reactivate-${s.id}`}
+                                    onClick={() => handleReactivateSlot(s)}
+                                    className="text-xs font-bold text-emerald-400 hover:text-emerald-300 px-3 py-1.5 rounded-lg border border-emerald-500/35 hover:bg-emerald-500/10 flex items-center gap-1.5 shrink-0"
+                                  >
+                                    <Play className="w-3.5 h-3.5" />
+                                    {busyKey === `reactivate-${s.id}` ? 'Reativando…' : 'Reativar'}
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
+
+              <div className="lb-agenda-modal-footer">
+                <button
+                  type="button"
+                  onClick={() => setShowSlotsModal(false)}
+                  className="lb-agenda-nav-btn font-bold"
+                >
+                  Fechar
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* MODAL: PAUSAR OU DESVINCULAR ALUNO */}
+      {unlinkTarget &&
+        createPortal(
+          <div
+            className="lb-agenda-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pausar ou desvincular aluno"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setUnlinkTarget(null);
+            }}
+          >
+            <div className="lb-agenda-modal-card">
+              <div className="lb-agenda-modal-head flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-lg font-black">Pausar / Desvincular · {unlinkTarget.studentName}</h3>
+                  <p className="text-xs opacity-75">
+                    Escolha uma pausa com retorno programado ou desvinculação por tempo indeterminado.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Fechar"
+                  onClick={() => setUnlinkTarget(null)}
+                  className="lb-agenda-icon-btn"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleUnlinkSubmit} className="lb-agenda-modal-form">
+                <div className="lb-agenda-modal-body space-y-4">
+                  {/* Scope when student has multiple slots */}
+                  {unlinkTarget.slotId && unlinkTarget.activeSlotCount > 1 && (
+                    <div className="space-y-1.5">
+                      <span className="text-xs font-bold uppercase tracking-wider opacity-80 block">
+                        Aplicar para
+                      </span>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setUnlinkScope('student')}
+                          className={`lb-agenda-choice-btn ${unlinkScope === 'student' ? 'is-active' : ''}`}
+                        >
+                          <Users className="w-4 h-4 shrink-0" />
+                          <div className="text-left">
+                            <span className="block text-xs font-black">Todos os horários</span>
+                            <span className="block text-[10px] opacity-75">{unlinkTarget.activeSlotCount} dias na semana</span>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setUnlinkScope('slot')}
+                          className={`lb-agenda-choice-btn ${unlinkScope === 'slot' ? 'is-active' : ''}`}
+                        >
+                          <Clock className="w-4 h-4 shrink-0" />
+                          <div className="text-left">
+                            <span className="block text-xs font-black">Só este horário</span>
+                            <span className="block text-[10px] opacity-75">
+                              {unlinkTarget.weekdayLabel} {unlinkTarget.startTime || ''}
+                            </span>
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Mode selector: Temporary vs Indefinite */}
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUnlinkMode('temporary');
+                        if (!unlinkReason || unlinkReason === 'Parou as aulas') setUnlinkReason('Férias');
+                      }}
+                      className={`lb-agenda-choice-btn ${unlinkMode === 'temporary' ? 'is-active' : ''}`}
+                    >
+                      <Pause className="w-4 h-4 shrink-0" />
+                      <div className="text-left">
+                        <span className="block text-xs font-black">Tempo Determinado</span>
+                        <span className="block text-[10px] opacity-75">Férias, viagem, pausa</span>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUnlinkMode('indefinite');
+                        if (!unlinkReason || unlinkReason === 'Férias' || unlinkReason === 'Viagem') {
+                          setUnlinkReason('Parou as aulas');
+                        }
+                      }}
+                      className={`lb-agenda-choice-btn ${unlinkMode === 'indefinite' ? 'is-active' : ''}`}
+                    >
+                      <UserMinus className="w-4 h-4 shrink-0" />
+                      <div className="text-left">
+                        <span className="block text-xs font-black">Indeterminado</span>
+                        <span className="block text-[10px] opacity-75">Parou de fazer aulas</span>
+                      </div>
+                    </button>
+                  </div>
+
+                  {unlinkMode === 'temporary' ? (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-2 gap-3">
+                        <label className="block space-y-1">
+                          <span className="text-xs font-bold uppercase tracking-wider opacity-80">Início da pausa</span>
+                          <BrazilianDateInput
+                            value={unlinkPausedFrom}
+                            onChange={setUnlinkPausedFrom}
+                            className="lb-agenda-input w-full"
+                            required
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-xs font-bold uppercase tracking-wider opacity-80">Último dia (antes do retorno)</span>
+                          <BrazilianDateInput
+                            value={unlinkPausedUntil}
+                            onChange={setUnlinkPausedUntil}
+                            className="lb-agenda-input w-full"
+                            required
+                          />
+                        </label>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <span className="text-xs font-bold uppercase tracking-wider opacity-80 block">Motivo rápido</span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {['Férias', 'Viagem', 'Lesão / Atestado'].map((tag) => (
+                            <button
+                              key={tag}
+                              type="button"
+                              onClick={() => setUnlinkReason(tag)}
+                              className={`lb-agenda-filter-btn ${unlinkReason === tag ? 'is-active' : ''}`}
+                            >
+                              {tag}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <label className="block space-y-1">
+                        <span className="text-xs font-bold uppercase tracking-wider opacity-80">Motivo / Observação</span>
+                        <input
+                          type="text"
+                          maxLength={160}
+                          value={unlinkReason}
+                          onChange={(e) => setUnlinkReason(e.target.value)}
+                          placeholder="Ex.: Férias em família"
+                          className="lb-agenda-input w-full"
+                        />
+                      </label>
+
+                      <p className="text-xs opacity-80">
+                        As aulas ficarão ocultas de {formatBrDate(unlinkPausedFrom)} até {formatBrDate(unlinkPausedUntil)} e voltarão automaticamente após essa data.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <label className="block space-y-1">
+                        <span className="text-xs font-bold uppercase tracking-wider opacity-80">Desvincular a partir de</span>
+                        <BrazilianDateInput
+                          value={unlinkEffectiveFrom}
+                          onChange={setUnlinkEffectiveFrom}
+                          className="lb-agenda-input w-full"
+                          required
+                        />
+                      </label>
+
+                      <label className="block space-y-1">
+                        <span className="text-xs font-bold uppercase tracking-wider opacity-80">Motivo (opcional)</span>
+                        <input
+                          type="text"
+                          maxLength={160}
+                          value={unlinkReason}
+                          onChange={(e) => setUnlinkReason(e.target.value)}
+                          placeholder="Ex.: Parou de fazer as aulas"
+                          className="lb-agenda-input w-full"
+                        />
+                      </label>
+
+                      <p className="text-xs opacity-80">
+                        Remove as aulas futuras mantendo todas as aulas anteriores e fechamentos salvos. Caso o aluno volte no futuro, você pode reativá-lo em “Horários Fixos”.
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                <div className="lb-agenda-modal-footer">
+                  <button
+                    type="button"
+                    onClick={() => setUnlinkTarget(null)}
+                    className="lb-agenda-nav-btn font-bold"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busyKey === 'unlink-submit'}
+                    className="lb-agenda-primary-btn"
+                  >
+                    {busyKey === 'unlink-submit'
+                      ? 'Salvando…'
+                      : unlinkMode === 'temporary'
+                        ? 'Confirmar Pausa'
+                        : 'Desvincular Aluno'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* MODAL: FECHAR MÊS E REGISTRAR RECEBIMENTO */}
+      {closingTarget &&
+        createPortal(
+          <div
+            className="lb-agenda-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Fechar mês do aluno"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setClosingTarget(null);
+            }}
+          >
+            <div className="lb-agenda-modal-card">
+              <div className="lb-agenda-modal-head flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-lg font-black">Fechar Mês · {closingTarget.studentName}</h3>
+                  <p className="text-xs opacity-75">
+                    {closingTarget.openSessionIds.length} aula(s) dada(s) em aberto em {formatMonthTitle(selectedMonth)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Fechar"
+                  onClick={() => setClosingTarget(null)}
+                  className="lb-agenda-icon-btn"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleConfirmClosing} className="lb-agenda-modal-form">
+                <div className="lb-agenda-modal-body space-y-4">
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <label className="block space-y-1">
+                      <span className="text-xs font-bold uppercase tracking-wider opacity-80">Valor recebido (R$)</span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={closingAmount}
+                        onChange={(e) => setClosingAmount(e.target.value)}
+                        className="lb-agenda-input w-full tabular-nums font-bold"
+                        required
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-bold uppercase tracking-wider opacity-80">Forma de pagamento</span>
+                      <select
+                        value={closingMethod}
+                        onChange={(e) => setClosingMethod(e.target.value)}
+                        className="lb-agenda-input w-full"
+                      >
+                        <option value="pix">Pix</option>
+                        <option value="cash">Dinheiro</option>
+                        <option value="transfer">Transferência</option>
+                        <option value="card">Cartão</option>
+                        <option value="payment_link">Link de pagamento</option>
+                        <option value="courtesy">Cortesia</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <label className="block space-y-1">
+                    <span className="text-xs font-bold uppercase tracking-wider opacity-80">Data do recebimento</span>
                     <BrazilianDateInput
-                      value={formSingleDate}
-                      onChange={setFormSingleDate}
+                      value={closingPaidOn}
+                      onChange={setClosingPaidOn}
                       className="lb-agenda-input w-full"
                       required
                     />
                   </label>
+
                   <label className="block space-y-1">
-                    <span className="text-xs font-bold uppercase tracking-wider opacity-80">Status inicial</span>
-                    <select
-                      value={formInitialStatus}
-                      onChange={(e) => setFormInitialStatus(e.target.value as 'scheduled' | 'completed')}
+                    <span className="text-xs font-bold uppercase tracking-wider opacity-80">Observação</span>
+                    <input
+                      type="text"
+                      maxLength={300}
+                      value={closingNote}
+                      onChange={(e) => setClosingNote(e.target.value)}
                       className="lb-agenda-input w-full"
-                    >
-                      <option value="scheduled">Agendada (Pendente)</option>
-                      <option value="completed">Já realizada (Aula OK)</option>
-                    </select>
+                    />
                   </label>
                 </div>
-              )}
 
-              {/* Time, Duration, Price */}
-              <div className="grid grid-cols-3 gap-3">
-                <label className="block space-y-1">
-                  <span className="text-xs font-bold uppercase tracking-wider opacity-80">Horário</span>
-                  <input
-                    type="time"
-                    value={formStartTime}
-                    onChange={(e) => setFormStartTime(e.target.value)}
-                    className="lb-agenda-input w-full tabular-nums"
-                    required
-                  />
-                </label>
-                <label className="block space-y-1">
-                  <span className="text-xs font-bold uppercase tracking-wider opacity-80">Duração</span>
-                  <select
-                    value={formDuration}
-                    onChange={(e) => setFormDuration(e.target.value)}
-                    className="lb-agenda-input w-full"
+                <div className="lb-agenda-modal-footer">
+                  <button
+                    type="button"
+                    onClick={() => setClosingTarget(null)}
+                    className="lb-agenda-nav-btn font-bold"
                   >
-                    <option value="30">30 min</option>
-                    <option value="45">45 min</option>
-                    <option value="60">60 min</option>
-                    <option value="75">75 min</option>
-                    <option value="90">90 min</option>
-                    <option value="120">2 horas</option>
-                  </select>
-                </label>
-                <label className="block space-y-1">
-                  <span className="text-xs font-bold uppercase tracking-wider opacity-80">Valor / Aula (R$)</span>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    value={formPrice}
-                    onChange={(e) => setFormPrice(e.target.value)}
-                    placeholder="80,00"
-                    className="lb-agenda-input w-full tabular-nums"
-                    required
-                  />
-                </label>
-              </div>
-
-              {/* Color + Note */}
-              <div className="grid sm:grid-cols-[auto_1fr] gap-3 items-end">
-                <div className="space-y-1">
-                  <span className="text-xs font-bold uppercase tracking-wider opacity-80 block">Cor na Agenda</span>
-                  <div className="flex items-center gap-2 py-1.5">
-                    {COLOR_OPTIONS.map((c) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        aria-label={c.label}
-                        onClick={() => setFormColor(c.id)}
-                        className={`w-6 h-6 rounded-full ${c.dot} transition-transform ${
-                          formColor === c.id ? 'ring-2 ring-white ring-offset-2 ring-offset-slate-900 scale-110' : 'opacity-65 hover:opacity-100'
-                        }`}
-                      />
-                    ))}
-                  </div>
-                </div>
-                <label className="block space-y-1">
-                  <span className="text-xs font-bold uppercase tracking-wider opacity-80">Observação (Opcional)</span>
-                  <input
-                    type="text"
-                    maxLength={250}
-                    value={formNote}
-                    onChange={(e) => setFormNote(e.target.value)}
-                    placeholder="Ex.: Personal Quadra 1 / Mensalista"
-                    className="lb-agenda-input w-full"
-                  />
-                </label>
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowCreateModal(false)}
-                  className="lb-agenda-nav-btn font-bold"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={busyKey === 'create'}
-                  className="lb-agenda-primary-btn"
-                >
-                  {busyKey === 'create' ? 'Salvando…' : createMode === 'recurring' ? 'Salvar Horário Fixo' : 'Salvar Aula'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL: EDITAR / DETALHES DA AULA */}
-      {editingEvent && (
-        <div
-          className="lb-agenda-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Editar aula"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setEditingEvent(null);
-          }}
-        >
-          <div className="lb-agenda-modal-card">
-            <div className="flex items-start justify-between gap-3 pb-3 border-b lb-agenda-divider">
-              <div>
-                <h3 className="text-lg font-black">{editingEvent.studentName}</h3>
-                <p className="text-xs opacity-75">
-                  {formatBrDate(editingEvent.sessionDate)} · {editingEvent.isRecurring ? 'Horário Fixo Semanal' : 'Aula Avulsa'}
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Fechar"
-                onClick={() => setEditingEvent(null)}
-                className="lb-agenda-icon-btn"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveEventEdit} className="space-y-4 pt-4">
-              <div className="grid grid-cols-3 gap-3">
-                <label className="block space-y-1">
-                  <span className="text-xs font-bold uppercase tracking-wider opacity-80">Horário</span>
-                  <input
-                    type="time"
-                    value={editTime}
-                    onChange={(e) => setEditTime(e.target.value)}
-                    disabled={Boolean(editingEvent.closingId) || readOnly}
-                    className="lb-agenda-input w-full tabular-nums"
-                    required
-                  />
-                </label>
-                <label className="block space-y-1">
-                  <span className="text-xs font-bold uppercase tracking-wider opacity-80">Duração (min)</span>
-                  <input
-                    type="number"
-                    min={15}
-                    max={480}
-                    value={editDuration}
-                    onChange={(e) => setEditDuration(e.target.value)}
-                    disabled={Boolean(editingEvent.closingId) || readOnly}
-                    className="lb-agenda-input w-full tabular-nums"
-                    required
-                  />
-                </label>
-                <label className="block space-y-1">
-                  <span className="text-xs font-bold uppercase tracking-wider opacity-80">Valor (R$)</span>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    value={editPrice}
-                    onChange={(e) => setEditPrice(e.target.value)}
-                    disabled={Boolean(editingEvent.closingId) || readOnly}
-                    className="lb-agenda-input w-full tabular-nums"
-                    required
-                  />
-                </label>
-              </div>
-
-              <label className="block space-y-1">
-                <span className="text-xs font-bold uppercase tracking-wider opacity-80">Observação</span>
-                <input
-                  type="text"
-                  maxLength={250}
-                  value={editNote}
-                  onChange={(e) => setEditNote(e.target.value)}
-                  disabled={Boolean(editingEvent.closingId) || readOnly}
-                  className="lb-agenda-input w-full"
-                  placeholder="Anotação desta aula..."
-                />
-              </label>
-
-              {!readOnly && !editingEvent.closingId && (
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t lb-agenda-divider">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={busyKey === 'delete-event'}
-                      onClick={() => handleRemoveSingleOccurrence(editingEvent)}
-                      className="text-xs font-bold text-rose-400 hover:text-rose-300 flex items-center gap-1 py-2 px-2"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      {editingEvent.isRecurring ? 'Desmarcar só este dia' : 'Excluir aula'}
-                    </button>
-                    {editingEvent.isRecurring && editingEvent.slotId && (
-                      <button
-                        type="button"
-                        disabled={busyKey === `archive-${editingEvent.slotId}`}
-                        onClick={() => handleArchiveSlot(editingEvent.slotId!, editingEvent.studentName)}
-                        className="text-xs font-bold text-amber-400 hover:text-amber-300 py-2 px-2"
-                      >
-                        Encerrar horário fixo
-                      </button>
-                    )}
-                  </div>
-
+                    Cancelar
+                  </button>
                   <button
                     type="submit"
-                    disabled={busyKey === 'edit-event'}
+                    disabled={busyKey === 'closing'}
                     className="lb-agenda-primary-btn"
                   >
-                    <Edit3 className="w-4 h-4" />
-                    Salvar alterações
+                    <Check className="w-4 h-4" />
+                    {busyKey === 'closing' ? 'Registrando…' : 'Confirmar Fechamento'}
                   </button>
                 </div>
-              )}
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL: GERENCIAR HORÁRIOS FIXOS */}
-      {showSlotsModal && (
-        <div
-          className="lb-agenda-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Horários fixos semanais"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowSlotsModal(false);
-          }}
-        >
-          <div className="lb-agenda-modal-card max-w-2xl">
-            <div className="flex items-start justify-between gap-3 pb-3 border-b lb-agenda-divider">
-              <div>
-                <h3 className="text-lg font-black">Horários Fixos Semanais</h3>
-                <p className="text-xs opacity-75">
-                  Alunos configurados para aparecer automaticamente toda semana na Agenda.
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Fechar"
-                onClick={() => setShowSlotsModal(false)}
-                className="lb-agenda-icon-btn"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              </form>
             </div>
-
-            <div className="space-y-2.5 max-h-[60vh] overflow-y-auto pt-4 pr-1">
-              {slots.filter((s) => !s.archivedOn).length === 0 ? (
-                <p className="text-sm opacity-75 py-6 text-center">
-                  Nenhum horário fixo ativo. Clique em “+ Novo Horário / Aula” para cadastrar.
-                </p>
-              ) : (
-                slots
-                  .filter((s) => !s.archivedOn)
-                  .map((s) => (
-                    <div key={s.id} className="lb-agenda-slot-row">
-                      <div>
-                        <p className="font-bold text-sm">
-                          {s.studentName}{' '}
-                          <span className="opacity-70 font-normal">
-                            · {WEEKDAY_NAME_BY_NUM[s.weekday]} às {s.startTime} ({s.durationMinutes}m)
-                          </span>
-                        </p>
-                        <p className="text-xs opacity-75 mt-0.5">
-                          <span className="tabular-nums font-bold text-emerald-400">{formatMoney(s.priceCents)}</span>/aula
-                          {s.note ? ` · ${s.note}` : ''}
-                        </p>
-                      </div>
-                      {!readOnly && (
-                        <button
-                          type="button"
-                          disabled={busyKey === `archive-${s.id}`}
-                          onClick={() => handleArchiveSlot(s.id, `${s.studentName} (${WEEKDAY_NAME_BY_NUM[s.weekday]})`)}
-                          className="text-xs font-bold text-rose-400 hover:text-rose-300 px-3 py-1.5 rounded-lg border border-rose-500/30 hover:bg-rose-500/10"
-                        >
-                          Encerrar
-                        </button>
-                      )}
-                    </div>
-                  ))
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL: FECHAR MÊS E REGISTRAR RECEBIMENTO */}
-      {closingTarget && (
-        <div
-          className="lb-agenda-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Fechar mês do aluno"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setClosingTarget(null);
-          }}
-        >
-          <div className="lb-agenda-modal-card">
-            <div className="flex items-start justify-between gap-3 pb-3 border-b lb-agenda-divider">
-              <div>
-                <h3 className="text-lg font-black">Fechar Mês · {closingTarget.studentName}</h3>
-                <p className="text-xs opacity-75">
-                  {closingTarget.openSessionIds.length} aula(s) dada(s) em aberto em {formatMonthTitle(selectedMonth)}
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Fechar"
-                onClick={() => setClosingTarget(null)}
-                className="lb-agenda-icon-btn"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleConfirmClosing} className="space-y-4 pt-4">
-              <div className="grid sm:grid-cols-2 gap-3">
-                <label className="block space-y-1">
-                  <span className="text-xs font-bold uppercase tracking-wider opacity-80">Valor recebido (R$)</span>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    value={closingAmount}
-                    onChange={(e) => setClosingAmount(e.target.value)}
-                    className="lb-agenda-input w-full tabular-nums font-bold"
-                    required
-                  />
-                </label>
-                <label className="block space-y-1">
-                  <span className="text-xs font-bold uppercase tracking-wider opacity-80">Forma de pagamento</span>
-                  <select
-                    value={closingMethod}
-                    onChange={(e) => setClosingMethod(e.target.value)}
-                    className="lb-agenda-input w-full"
-                  >
-                    <option value="pix">Pix</option>
-                    <option value="cash">Dinheiro</option>
-                    <option value="transfer">Transferência</option>
-                    <option value="card">Cartão</option>
-                    <option value="payment_link">Link de pagamento</option>
-                    <option value="courtesy">Cortesia</option>
-                  </select>
-                </label>
-              </div>
-
-              <label className="block space-y-1">
-                <span className="text-xs font-bold uppercase tracking-wider opacity-80">Data do recebimento</span>
-                <BrazilianDateInput
-                  value={closingPaidOn}
-                  onChange={setClosingPaidOn}
-                  className="lb-agenda-input w-full"
-                  required
-                />
-              </label>
-
-              <label className="block space-y-1">
-                <span className="text-xs font-bold uppercase tracking-wider opacity-80">Observação</span>
-                <input
-                  type="text"
-                  maxLength={300}
-                  value={closingNote}
-                  onChange={(e) => setClosingNote(e.target.value)}
-                  className="lb-agenda-input w-full"
-                />
-              </label>
-
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setClosingTarget(null)}
-                  className="lb-agenda-nav-btn font-bold"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={busyKey === 'closing'}
-                  className="lb-agenda-primary-btn"
-                >
-                  <Check className="w-4 h-4" />
-                  {busyKey === 'closing' ? 'Registrando…' : 'Confirmar Fechamento'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 };
