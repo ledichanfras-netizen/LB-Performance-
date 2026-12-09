@@ -117,11 +117,15 @@ test('agenda supports recurring slots, 1-click OK/missed, archiving, and monthly
       slotId: wedSlot.id,
       sessionDate: '2026-12-09',
       status: 'missed',
+      absenceActor: 'student',
+      absenceReason: 'Viagem a trabalho',
     });
     assert.equal(markWed.status, 200);
     assert.equal(markWed.json.session.status, 'missed');
+    assert.equal(markWed.json.session.absenceActor, 'student');
+    assert.equal(markWed.json.session.absenceReason, 'Viagem a trabalho');
 
-    // Re-marking same slot+date updates atomically without duplicate rows
+    // Re-marking same slot+date as completed clears absence fields atomically
     const remarkWed = await fx.reqJson('/mark', 'POST', {
       slotId: wedSlot.id,
       sessionDate: '2026-12-09',
@@ -129,12 +133,16 @@ test('agenda supports recurring slots, 1-click OK/missed, archiving, and monthly
     });
     assert.equal(remarkWed.status, 200);
     assert.equal(remarkWed.json.session.status, 'completed');
+    assert.equal(remarkWed.json.session.absenceActor, '');
+    assert.equal(remarkWed.json.session.absenceReason, '');
 
-    // Flip back to missed
+    // Flip back to missed with coach absence reason
     await fx.reqJson('/mark', 'POST', {
       slotId: wedSlot.id,
       sessionDate: '2026-12-09',
       status: 'missed',
+      absenceActor: 'coach',
+      absenceReason: 'Chuva na quadra',
     });
 
     // 4. Add one-off class for regular student without athlete profile
@@ -167,6 +175,9 @@ test('agenda supports recurring slots, 1-click OK/missed, archiving, and monthly
     assert.equal(joaoSummary.completedCount, 1);
     assert.equal(joaoSummary.missedCount, 1);
     assert.equal(joaoSummary.openCents, 8000);
+    assert.equal(joaoSummary.missedItems.length, 1);
+    assert.equal(joaoSummary.missedItems[0].absenceActor, 'coach');
+    assert.equal(joaoSummary.missedItems[0].absenceReason, 'Chuva na quadra');
 
     // 7. Close João's open class in Dec 2026
     const closed = await fx.reqJson('/close-month', 'POST', {

@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS lb_agenda.sessions (
   color text NOT NULL DEFAULT 'emerald',
   status text NOT NULL DEFAULT 'scheduled' CHECK (status IN ('scheduled','completed','missed','cancelled')),
   note text NOT NULL DEFAULT '',
+  absence_actor text NOT NULL DEFAULT '',
+  absence_reason text NOT NULL DEFAULT '',
   closing_id uuid,
   updated_by text NOT NULL,
   updated_at timestamptz NOT NULL DEFAULT now()

@@ -48,10 +48,14 @@ const AGENDA_DDL_STATEMENTS = [
     color text NOT NULL DEFAULT 'emerald',
     status text NOT NULL DEFAULT 'scheduled' CHECK (status IN ('scheduled','completed','missed','cancelled')),
     note text NOT NULL DEFAULT '',
+    absence_actor text NOT NULL DEFAULT '',
+    absence_reason text NOT NULL DEFAULT '',
     closing_id uuid,
     updated_by text NOT NULL,
     updated_at timestamptz NOT NULL DEFAULT now()
   )`,
+  `ALTER TABLE lb_agenda.sessions ADD COLUMN IF NOT EXISTS absence_actor text NOT NULL DEFAULT ''`,
+  `ALTER TABLE lb_agenda.sessions ADD COLUMN IF NOT EXISTS absence_reason text NOT NULL DEFAULT ''`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_lb_agenda_sessions_slot_date ON lb_agenda.sessions(slot_id, session_date) WHERE slot_id IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS idx_lb_agenda_sessions_org_date ON lb_agenda.sessions(organization_id, session_date)`,
   `CREATE TABLE IF NOT EXISTS lb_agenda.closings (
@@ -200,6 +204,8 @@ function normalizeSessionRow(r: any) {
     color: r.color || 'emerald',
     status: r.status as 'scheduled' | 'completed' | 'missed' | 'cancelled',
     note: r.note || '',
+    absenceActor: (r.absence_actor || '') as '' | 'student' | 'coach',
+    absenceReason: r.absence_reason || '',
     closingId: r.closing_id || null,
     isRecurring: Boolean(r.slot_id),
   };
@@ -236,6 +242,8 @@ function materializeRange(
     color: string;
     status: 'scheduled' | 'completed' | 'missed' | 'cancelled';
     note: string;
+    absenceActor: '' | 'student' | 'coach';
+    absenceReason: string;
     closingId: string | null;
     isRecurring: boolean;
   }> = [...oneOffs];
@@ -288,6 +296,8 @@ function materializeRange(
           color: slot.color,
           status: 'scheduled',
           note: slot.note,
+          absenceActor: '',
+          absenceReason: '',
           closingId: null,
           isRecurring: true,
         });
@@ -959,13 +969,25 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
     const scope = resolveScope(req);
     if (!scope || scope.supervision) return res.status(403).json({ error: 'Sem permissão para alterar a agenda.' });
 
-    const { sessionId, slotId, sessionDate, status, startTime, durationMinutes, priceCents, note } = req.body || {};
+    const { sessionId, slotId, sessionDate, status, startTime, durationMinutes, priceCents, note, absenceActor, absenceReason } = req.body || {};
     if (typeof status !== 'string' || !VALID_STATUSES.has(status)) {
       return res.status(400).json({ error: 'Status da aula inválido.' });
     }
     if (!isValidIsoDate(sessionDate)) {
       return res.status(400).json({ error: 'Data da aula inválida.' });
     }
+
+    const resolveAbsenceActor = (fallback: string): '' | 'student' | 'coach' => {
+      if (status !== 'missed') return '';
+      if (absenceActor === 'student' || absenceActor === 'coach') return absenceActor;
+      if (absenceActor === '') return '';
+      return fallback === 'student' || fallback === 'coach' ? fallback : '';
+    };
+    const resolveAbsenceReason = (fallback: string): string => {
+      if (status !== 'missed') return '';
+      if (typeof absenceReason === 'string') return absenceReason.trim().slice(0, 300);
+      return typeof fallback === 'string' ? fallback : '';
+    };
 
     const client = await pool.connect();
     try {
@@ -997,15 +1019,18 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
         const effectiveDur = durationMinutes !== undefined && Number.isInteger(Number(durationMinutes)) ? Number(durationMinutes) : Number(existing.rows[0]?.duration_minutes || slot.duration_minutes);
         const effectivePrice = priceCents !== undefined && Number.isSafeInteger(Number(priceCents)) && Number(priceCents) >= 0 ? Number(priceCents) : Number(existing.rows[0]?.price_cents ?? slot.price_cents);
         const effectiveNote = note !== undefined ? String(note).trim().slice(0, 500) : (existing.rows[0]?.note ?? slot.note ?? '');
+        const effectiveActor = resolveAbsenceActor(existing.rows[0]?.absence_actor || '');
+        const effectiveReason = resolveAbsenceReason(existing.rows[0]?.absence_reason || '');
 
         const upserted = await client.query(
-          `INSERT INTO lb_agenda.sessions(id, organization_id, slot_id, athlete_id, student_name, session_date, start_time, duration_minutes, price_cents, color, status, note, updated_by, updated_at)
-           VALUES($1,$2,$3,$4,$5,$6::date,$7,$8,$9,$10,$11,$12,$13,now())
+          `INSERT INTO lb_agenda.sessions(id, organization_id, slot_id, athlete_id, student_name, session_date, start_time, duration_minutes, price_cents, color, status, note, absence_actor, absence_reason, updated_by, updated_at)
+           VALUES($1,$2,$3,$4,$5,$6::date,$7,$8,$9,$10,$11,$12,$13,$14,$15,now())
            ON CONFLICT (slot_id, session_date) WHERE slot_id IS NOT NULL
            DO UPDATE SET status = EXCLUDED.status, start_time = EXCLUDED.start_time, duration_minutes = EXCLUDED.duration_minutes,
-             price_cents = EXCLUDED.price_cents, note = EXCLUDED.note, updated_by = EXCLUDED.updated_by, updated_at = now()
+             price_cents = EXCLUDED.price_cents, note = EXCLUDED.note, absence_actor = EXCLUDED.absence_actor, absence_reason = EXCLUDED.absence_reason,
+             updated_by = EXCLUDED.updated_by, updated_at = now()
            RETURNING *`,
-          [randomUUID(), scope.organizationId, slotId, slot.athlete_id, slot.student_name, sessionDate, effectiveStart, effectiveDur, effectivePrice, slot.color, status, effectiveNote, scope.userId]
+          [randomUUID(), scope.organizationId, slotId, slot.athlete_id, slot.student_name, sessionDate, effectiveStart, effectiveDur, effectivePrice, slot.color, status, effectiveNote, effectiveActor, effectiveReason, scope.userId]
         );
         await client.query('COMMIT');
         return res.json({ session: normalizeSessionRow(upserted.rows[0]) });
@@ -1033,12 +1058,15 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
       const effectiveDur = durationMinutes !== undefined && Number.isInteger(Number(durationMinutes)) ? Number(durationMinutes) : row.duration_minutes;
       const effectivePrice = priceCents !== undefined && Number.isSafeInteger(Number(priceCents)) && Number(priceCents) >= 0 ? Number(priceCents) : row.price_cents;
       const effectiveNote = note !== undefined ? String(note).trim().slice(0, 500) : row.note;
+      const effectiveActor = resolveAbsenceActor(row.absence_actor || '');
+      const effectiveReason = resolveAbsenceReason(row.absence_reason || '');
 
       const updated = await client.query(
         `UPDATE lb_agenda.sessions
-         SET status = $3, start_time = $4, duration_minutes = $5, price_cents = $6, note = $7, session_date = $8::date, updated_by = $9, updated_at = now()
+         SET status = $3, start_time = $4, duration_minutes = $5, price_cents = $6, note = $7, session_date = $8::date,
+             absence_actor = $9, absence_reason = $10, updated_by = $11, updated_at = now()
          WHERE id = $1 AND organization_id = $2 RETURNING *`,
-        [sessionId, scope.organizationId, status, effectiveStart, effectiveDur, effectivePrice, effectiveNote, sessionDate, scope.userId]
+        [sessionId, scope.organizationId, status, effectiveStart, effectiveDur, effectivePrice, effectiveNote, sessionDate, effectiveActor, effectiveReason, scope.userId]
       );
       await client.query('COMMIT');
       res.json({ session: normalizeSessionRow(updated.rows[0]) });
@@ -1145,6 +1173,13 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
           closedCents: number;
           openCents: number;
           openSessionIds: string[];
+          missedItems: Array<{
+            id: string | null;
+            sessionDate: string;
+            startTime: string;
+            absenceActor: '' | 'student' | 'coach';
+            absenceReason: string;
+          }>;
           closings: any[];
         }
       >();
@@ -1167,6 +1202,7 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
             closedCents: closedTotal,
             openCents: 0,
             openSessionIds: [],
+            missedItems: [],
             closings: closingsForStudent,
           };
           studentsMap.set(sk, row);
@@ -1181,6 +1217,13 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
           }
         } else if (ev.status === 'missed') {
           row.missedCount += 1;
+          row.missedItems.push({
+            id: ev.id,
+            sessionDate: ev.sessionDate,
+            startTime: ev.startTime,
+            absenceActor: ev.absenceActor || '',
+            absenceReason: ev.absenceReason || '',
+          });
         } else if (ev.status === 'scheduled') {
           if (ev.sessionDate <= today) {
             row.pendingPastCount += 1;
@@ -1206,6 +1249,7 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
             closedCents: closedTotal,
             openCents: 0,
             openSessionIds: [],
+            missedItems: [],
             closings: list,
           });
         }

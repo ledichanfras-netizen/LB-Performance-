@@ -44,6 +44,8 @@ interface AgendaEvent {
   color: AgendaColor;
   status: SessionStatus;
   note: string;
+  absenceActor?: '' | 'student' | 'coach';
+  absenceReason?: string;
   closingId: string | null;
   isRecurring: boolean;
 }
@@ -105,6 +107,13 @@ interface StudentMonthlySummary {
   closedCents: number;
   openCents: number;
   openSessionIds: string[];
+  missedItems?: Array<{
+    id: string | null;
+    sessionDate: string;
+    startTime: string;
+    absenceActor: '' | 'student' | 'coach';
+    absenceReason: string;
+  }>;
   closings: ClosingReceipt[];
 }
 
@@ -290,6 +299,13 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
   const [editDuration, setEditDuration] = useState('60');
   const [editPrice, setEditPrice] = useState('80,00');
   const [editNote, setEditNote] = useState('');
+  const [editAbsenceActor, setEditAbsenceActor] = useState<'student' | 'coach'>('student');
+  const [editAbsenceReason, setEditAbsenceReason] = useState('');
+
+  // Missed Class Observation Modal ("Não dada" -> quem não pôde + motivo)
+  const [missTarget, setMissTarget] = useState<AgendaEvent | null>(null);
+  const [missActor, setMissActor] = useState<'student' | 'coach'>('student');
+  const [missReason, setMissReason] = useState('');
 
   // Fixed Slots Drawer / Modal
   const [showSlotsModal, setShowSlotsModal] = useState(false);
@@ -537,8 +553,62 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
       loadSummary().catch(() => {});
       if (targetStatus === 'completed') toast.success(`Aula OK · ${ev.studentName}`);
       else if (targetStatus === 'missed') toast('Marcada como não dada', { icon: '✕' });
+      else toast('Aula voltou para pendente');
     } catch (err: any) {
       toast.error(err.message || 'Erro ao atualizar aula.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const openMissModal = (ev: AgendaEvent) => {
+    if (readOnly) {
+      toast.error('Modo supervisão somente leitura.');
+      return;
+    }
+    if (ev.closingId) {
+      toast.error('Esta aula já está em um fechamento mensal recebido. Reabra o fechamento para alterar.');
+      return;
+    }
+    setMissTarget(ev);
+    setMissActor(ev.absenceActor === 'coach' ? 'coach' : 'student');
+    setMissReason(ev.absenceReason || '');
+  };
+
+  const handleClickMissButton = (ev: AgendaEvent) => {
+    if (ev.status === 'missed') {
+      handleMarkStatus(ev, 'missed');
+      return;
+    }
+    openMissModal(ev);
+  };
+
+  const handleConfirmMiss = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!missTarget || readOnly) return;
+    const key = missTarget.virtualKey;
+    const cleanReason = missReason.trim();
+    setBusyKey(key);
+    try {
+      const res = await apiFetch('mark', {
+        method: 'POST',
+        body: JSON.stringify({
+          sessionId: missTarget.id,
+          slotId: missTarget.slotId,
+          sessionDate: missTarget.sessionDate,
+          status: 'missed',
+          absenceActor: missActor,
+          absenceReason: cleanReason,
+        }),
+      });
+      const updated: AgendaEvent = res.session;
+      setEvents((prev) => prev.map((item) => (item.virtualKey === key ? updated : item)));
+      loadSummary().catch(() => {});
+      const whoLabel = missActor === 'coach' ? 'Eu não pude ir' : 'Aluno não foi';
+      toast(`${whoLabel}${cleanReason ? ` · ${cleanReason}` : ''}`, { icon: '✕' });
+      setMissTarget(null);
+    } catch (err: any) {
+      toast.error(err.message || 'Erro ao registrar aula não dada.');
     } finally {
       setBusyKey(null);
     }
@@ -646,6 +716,8 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
     setEditDuration(String(ev.durationMinutes || 60));
     setEditPrice(formatInputMoney(ev.priceCents));
     setEditNote(ev.note || '');
+    setEditAbsenceActor(ev.absenceActor === 'coach' ? 'coach' : 'student');
+    setEditAbsenceReason(ev.absenceReason || '');
   };
 
   const handleSaveEventEdit = async (e: React.FormEvent) => {
@@ -669,6 +741,12 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
           durationMinutes: Number(editDuration) || 60,
           priceCents,
           note: editNote,
+          ...(editingEvent.status === 'missed'
+            ? {
+                absenceActor: editAbsenceActor,
+                absenceReason: editAbsenceReason.trim(),
+              }
+            : {}),
         }),
       });
       toast.success('Aula atualizada!');
@@ -1058,6 +1136,16 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
           {ev.note && !compact && (
             <p className="lb-agenda-note">{ev.note}</p>
           )}
+          {isMissed && (ev.absenceActor || ev.absenceReason) && (
+            <p className="mt-1 text-[11px] font-bold text-rose-400 leading-snug break-words">
+              {ev.absenceActor === 'coach'
+                ? 'Eu não pude ir'
+                : ev.absenceActor === 'student'
+                  ? 'Aluno não foi'
+                  : 'Não dada'}
+              {ev.absenceReason ? `: ${ev.absenceReason}` : ''}
+            </p>
+          )}
         </div>
 
         {/* 1-Click Attendance Actions */}
@@ -1077,10 +1165,16 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
             <button
               type="button"
               disabled={isBusy || isClosed}
-              onClick={() => handleMarkStatus(ev, 'missed')}
+              onClick={() => handleClickMissButton(ev)}
               aria-pressed={isMissed}
               className={`lb-agenda-btn-miss ${isMissed ? 'is-active' : ''}`}
-              title={isClosed ? 'Aula já fechada no mês' : 'Marcar como não dada / falta'}
+              title={
+                isClosed
+                  ? 'Aula já fechada no mês'
+                  : isMissed
+                    ? 'Desmarcar aula não dada'
+                    : 'Marcar como não dada e informar motivo'
+              }
             >
               <X className="w-3.5 h-3.5 shrink-0" />
               <span>Não</span>
@@ -1595,6 +1689,33 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                       <strong className="tabular-nums">{formatMoney(st.completedCents)}</strong>
                     </div>
 
+                    {st.missedItems && st.missedItems.length > 0 && (
+                      <div className="space-y-1 pt-1">
+                        <span className="text-[10px] uppercase font-bold opacity-65 block">
+                          Motivos das aulas não dadas
+                        </span>
+                        {st.missedItems.map((m, idx) => (
+                          <div
+                            key={m.id || `${m.sessionDate}-${idx}`}
+                            className="text-xs px-2.5 py-1.5 rounded-lg border border-rose-500/25 bg-rose-500/5"
+                          >
+                            <span className="font-bold tabular-nums">{formatBrDate(m.sessionDate)}</span>{' '}
+                            <span className="text-rose-400 font-bold">
+                              ·{' '}
+                              {m.absenceActor === 'coach'
+                                ? 'Eu não pude ir'
+                                : m.absenceActor === 'student'
+                                  ? 'Aluno não foi'
+                                  : 'Não dada'}
+                            </span>
+                            {m.absenceReason && (
+                              <span className="opacity-85"> — {m.absenceReason}</span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
                     {st.closings.length > 0 && (
                       <div className="space-y-1.5 pt-1">
                         {st.closings.map((c) => (
@@ -2094,6 +2215,46 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                       placeholder="Anotação desta aula..."
                     />
                   </label>
+
+                  {editingEvent.status === 'missed' && (
+                    <div className="p-3 rounded-xl border border-rose-500/30 bg-rose-500/5 space-y-2.5">
+                      <span className="text-xs font-bold uppercase tracking-wider text-rose-400 block">
+                        Registro de aula não dada
+                      </span>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={readOnly}
+                          onClick={() => setEditAbsenceActor('student')}
+                          className={`lb-agenda-choice-btn ${editAbsenceActor === 'student' ? 'is-active' : ''}`}
+                        >
+                          <Users className="w-4 h-4 shrink-0" />
+                          <span className="text-xs font-black">Aluno não foi</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={readOnly}
+                          onClick={() => setEditAbsenceActor('coach')}
+                          className={`lb-agenda-choice-btn ${editAbsenceActor === 'coach' ? 'is-active' : ''}`}
+                        >
+                          <UserMinus className="w-4 h-4 shrink-0" />
+                          <span className="text-xs font-black">Eu não pude ir</span>
+                        </button>
+                      </div>
+                      <label className="block space-y-1">
+                        <span className="text-xs font-bold opacity-80">Motivo / Observação</span>
+                        <input
+                          type="text"
+                          maxLength={300}
+                          value={editAbsenceReason}
+                          onChange={(e) => setEditAbsenceReason(e.target.value)}
+                          disabled={readOnly}
+                          placeholder="Descreva o motivo..."
+                          className="lb-agenda-input w-full"
+                        />
+                      </label>
+                    </div>
+                  )}
 
                   {!readOnly && !editingEvent.closingId && (
                     <div className="flex flex-wrap items-center gap-2 pt-2 border-t lb-agenda-divider">
@@ -2929,6 +3090,133 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                   >
                     <Check className="w-4 h-4" />
                     {busyKey === 'closing' ? 'Registrando…' : 'Confirmar Fechamento'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>,
+          document.body
+        )}
+      {/* MODAL: REGISTRAR AULA NÃO DADA (QUEM NÃO PÔDE + MOTIVO) */}
+      {missTarget &&
+        createPortal(
+          <div
+            className="lb-agenda-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Motivo da aula não dada"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setMissTarget(null);
+            }}
+          >
+            <div className="lb-agenda-modal-card">
+              <div className="lb-agenda-modal-head flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-lg font-black">Aula não dada · {missTarget.studentName}</h3>
+                  <p className="text-xs opacity-75">
+                    {formatBrDate(missTarget.sessionDate)} às {missTarget.startTime} · Informe quem não pôde e o motivo.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Fechar"
+                  onClick={() => setMissTarget(null)}
+                  className="lb-agenda-icon-btn"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleConfirmMiss} className="lb-agenda-modal-form">
+                <div className="lb-agenda-modal-body space-y-4">
+                  <div className="space-y-1.5">
+                    <span className="text-xs font-bold uppercase tracking-wider opacity-80 block">
+                      Quem não pôde comparecer?
+                    </span>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setMissActor('student')}
+                        className={`lb-agenda-choice-btn ${missActor === 'student' ? 'is-active' : ''}`}
+                      >
+                        <Users className="w-4 h-4 shrink-0" />
+                        <div className="text-left">
+                          <span className="block text-xs font-black">Aluno não foi</span>
+                          <span className="block text-[10px] opacity-75">Falta ou desmarcação</span>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMissActor('coach')}
+                        className={`lb-agenda-choice-btn ${missActor === 'coach' ? 'is-active' : ''}`}
+                      >
+                        <UserMinus className="w-4 h-4 shrink-0" />
+                        <div className="text-left">
+                          <span className="block text-xs font-black">Eu não pude ir</span>
+                          <span className="block text-[10px] opacity-75">Cancelada pelo professor</span>
+                        </div>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <span className="text-xs font-bold uppercase tracking-wider opacity-80 block">
+                      Motivos rápidos
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        'Imprevisto',
+                        'Doença / Saúde',
+                        'Viagem / Trabalho',
+                        'Chuva / Clima',
+                        'Desmarcou em cima da hora',
+                      ].map((tag) => (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => setMissReason(tag)}
+                          className={`lb-agenda-filter-btn ${missReason === tag ? 'is-active' : ''}`}
+                        >
+                          {tag}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <label className="block space-y-1">
+                    <span className="text-xs font-bold uppercase tracking-wider opacity-80">
+                      Observação / Motivo
+                    </span>
+                    <textarea
+                      rows={3}
+                      maxLength={300}
+                      value={missReason}
+                      onChange={(e) => setMissReason(e.target.value)}
+                      placeholder={
+                        missActor === 'coach'
+                          ? 'Ex.: Compromisso pessoal / chuva na quadra'
+                          : 'Ex.: Aluno avisou que não conseguiu sair do trabalho'
+                      }
+                      className="lb-agenda-input w-full"
+                    />
+                  </label>
+                </div>
+
+                <div className="lb-agenda-modal-footer">
+                  <button
+                    type="button"
+                    onClick={() => setMissTarget(null)}
+                    className="lb-agenda-nav-btn font-bold"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busyKey === missTarget.virtualKey}
+                    className="lb-agenda-primary-btn"
+                  >
+                    <X className="w-4 h-4" />
+                    {busyKey === missTarget.virtualKey ? 'Salvando…' : 'Confirmar Não Dada'}
                   </button>
                 </div>
               </form>
