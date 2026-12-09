@@ -367,6 +367,14 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
   );
 
   const weekStart = useMemo(() => startOfWeekMonday(anchorDate), [anchorDate]);
+  const currentWeekStart = useMemo(() => startOfWeekMonday(today), [today]);
+  const weekOffset = useMemo(
+    () =>
+      Math.round(
+        (Date.parse(`${weekStart}T12:00:00Z`) - Date.parse(`${currentWeekStart}T12:00:00Z`)) / (7 * 86400000)
+      ),
+    [weekStart, currentWeekStart]
+  );
   const weekDays = useMemo(
     () => Array.from({ length: 7 }, (_, i) => addDaysIso(weekStart, i)),
     [weekStart]
@@ -678,7 +686,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
             priceCents,
             color: formColor,
             note: formNote,
-            activeFrom: activeRange.start < today ? activeRange.start : today,
+            activeFrom: activeRange.start,
           }),
         });
         toast.success(`Horário fixo salvo para ${studentName}!`);
@@ -1039,8 +1047,9 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
   const navigatePrev = () => {
     if (viewMode === 'week') {
       const next = addDaysIso(anchorDate, -7);
+      const nextWeekStart = startOfWeekMonday(next);
       setAnchorDate(next);
-      setSelectedDay(startOfWeekMonday(next));
+      setSelectedDay(nextWeekStart === currentWeekStart ? today : nextWeekStart);
       setSelectedMonth(next.slice(0, 7));
     } else {
       const nextMonth = shiftMonth(selectedMonth, -1);
@@ -1053,8 +1062,9 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
   const navigateNext = () => {
     if (viewMode === 'week') {
       const next = addDaysIso(anchorDate, 7);
+      const nextWeekStart = startOfWeekMonday(next);
       setAnchorDate(next);
-      setSelectedDay(startOfWeekMonday(next));
+      setSelectedDay(nextWeekStart === currentWeekStart ? today : nextWeekStart);
       setSelectedMonth(next.slice(0, 7));
     } else {
       const nextMonth = shiftMonth(selectedMonth, 1);
@@ -1355,7 +1365,60 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
 
       {/* VIEW 1: WEEK (Google Calendar 7-Day Grid on Desktop/Tablet, Day Strip + Cards on Mobile) */}
       {viewMode === 'week' && (
-        <>
+        <div className="space-y-3">
+          {/* Prominent Week Forward/Backward Navigation Bar (Mobile & Desktop) */}
+          <div className="lb-agenda-day-panel py-2.5 px-3 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={navigatePrev}
+              aria-label="Semana anterior"
+              className="lb-agenda-nav-btn min-h-[40px] px-3 font-bold flex items-center gap-1.5 shrink-0"
+            >
+              <ChevronLeft className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">Semana anterior</span>
+              <span className="sm:hidden">Anterior</span>
+            </button>
+
+            <div className="text-center min-w-0 px-1">
+              <div className="text-xs sm:text-sm font-black truncate">
+                {formatWeekTitle(weekStart)}
+              </div>
+              <div className="flex items-center justify-center gap-2 text-[11px] font-bold">
+                <span className={weekOffset === 0 ? 'text-emerald-400' : 'text-amber-400'}>
+                  {weekOffset === 0
+                    ? 'Semana atual'
+                    : weekOffset === -1
+                      ? 'Semana passada'
+                      : weekOffset < -1
+                        ? `${Math.abs(weekOffset)} semanas atrás`
+                        : weekOffset === 1
+                          ? 'Próxima semana'
+                          : `Daqui a ${weekOffset} semanas`}
+                </span>
+                {weekOffset !== 0 && (
+                  <button
+                    type="button"
+                    onClick={goToday}
+                    className="underline text-emerald-400 hover:text-emerald-300"
+                  >
+                    Voltar p/ hoje
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={navigateNext}
+              aria-label="Próxima semana"
+              className="lb-agenda-nav-btn min-h-[40px] px-3 font-bold flex items-center gap-1.5 shrink-0"
+            >
+              <span className="hidden sm:inline">Próxima semana</span>
+              <span className="sm:hidden">Próxima</span>
+              <ChevronRight className="w-4 h-4 shrink-0" />
+            </button>
+          </div>
+
           {/* Mobile Day Selector Strip (< md) */}
           <div className="md:hidden space-y-4">
             <div className="grid grid-cols-7 gap-1.5">
@@ -1480,7 +1543,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
               );
             })}
           </div>
-        </>
+        </div>
       )}
 
       {/* VIEW 2: MONTH GRID */}
@@ -2265,7 +2328,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                         className="text-xs font-bold text-rose-400 hover:text-rose-300 flex items-center gap-1 py-2 px-2"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        {editingEvent.isRecurring ? 'Desmarcar só este dia' : 'Excluir aula'}
+                        {editingEvent.isRecurring ? 'Cancelar só este dia' : 'Cancelar / excluir aula'}
                       </button>
                       {editingEvent.isRecurring && editingEvent.slotId && (
                         <button
