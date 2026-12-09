@@ -143,6 +143,7 @@ import { InjuriesView } from "./components/InjuriesView";
 import { MenstrualCycleDashboard } from "./components/MenstrualCycleDashboard";
 const PosturalAssessmentPremium=React.lazy(()=>import("./components/PosturalAssessmentPremium").then(m=>({default:m.PosturalAssessmentPremium})));
 import { CompetitionsCalendarView } from "./components/CompetitionsCalendarView";
+import { ClassAgendaView } from "./components/ClassAgendaView";
 import { ProfilePhotoOptionsModal } from "./components/ProfilePhotoOptionsModal";
 import { AiPerformanceChatModal } from "./components/AiPerformanceChatModal";
 import { PwaInstallBanner } from "./components/PwaInstallBanner";
@@ -163,6 +164,7 @@ import {
   Scale,
   Flame,
   Calendar,
+  CalendarCheck2,
   Droplets,
   Activity,
   Database,
@@ -214,6 +216,7 @@ import { motion, AnimatePresence } from "motion/react";
 
 import {
   useNavigate,
+  useLocation,
   BrowserRouter,
   Link,
   Routes,
@@ -711,6 +714,8 @@ const EliteHubApp: FC<{
   user: UserWithPlan | null;
   setUser: (u: UserWithPlan | null) => void;
 }> = ({ user, setUser }) => {
+  const navigate = useNavigate();
+  const location = useLocation();
   const {
     athletes,
     loading,
@@ -851,8 +856,23 @@ const EliteHubApp: FC<{
   }, [coachRosterTriage.rows, selectedId, dashboardFilter]);
 
   const [activeTab, setActiveTab] = useState<
-    "dash" | "training" | "assessment" | "ai-modeling" | "premium" | "info" | "injuries" | "competitions"
-  >("dash");
+    "dash" | "agenda" | "training" | "assessment" | "ai-modeling" | "premium" | "info" | "injuries" | "competitions"
+  >(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("tab") === "agenda" && user?.role === "coach") return "agenda";
+    } catch {}
+    return "dash";
+  });
+
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(location.search);
+      if (params.get("tab") === "agenda" && user?.role === "coach") {
+        setActiveTab("agenda");
+      }
+    } catch {}
+  }, [location.search, user?.role]);
   const [dashboardSubTab, setDashboardSubTab] = useState<"pro" | "classic" | "elite-monitoring" | "decision-matrix" | "nutrition">("pro");
   const [isOptionsMenuOpen, setIsOptionsMenuOpen] = useState(false);
   const [aiInsight, setAiInsight] = useState<string | null>(null);
@@ -1350,7 +1370,7 @@ const EliteHubApp: FC<{
   useLayoutEffect(resetPageScroll, [activeTab, dashboardSubTab, selected?.id]);
 
   useEffect(()=>{
-    if(selected && isAssessmentOnly(selected) && activeTab!=="assessment" && activeTab!=="info" && !(activeTab === "competitions" && user?.role === "coach")){
+    if(selected && isAssessmentOnly(selected) && activeTab!=="assessment" && activeTab!=="info" && !(activeTab === "competitions" && user?.role === "coach") && !(activeTab === "agenda" && user?.role === "coach")){
       setActiveTab("assessment");setIsAiChatOpen(false);setAiModelingResult(null);
     }
   },[selected?.id,selected?.followUpType,activeTab]);
@@ -1572,6 +1592,25 @@ const EliteHubApp: FC<{
                 <LayoutDashboard className="w-4 h-4 shrink-0" />
                 <span>PAINEL GERAL</span>
               </button>
+
+              {/* AGENDA DE AULAS item */}
+              {user?.role === "coach" && (
+                <button
+                  onClick={() => {
+                    setIsAiChatOpen(false);
+                    setActiveTab("agenda");
+                    setAiModelingResult(null);
+                  }}
+                  className={`flex items-center gap-2 px-4 py-2.5 rounded-full transition-all shrink-0 uppercase tracking-widest text-[10px] font-black ${
+                    activeTab === "agenda"
+                      ? "bg-[#10b981] text-slate-950 shadow-[0_0_15px_rgba(16,185,129,0.4)] scale-102"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  <CalendarCheck2 className="w-4 h-4 shrink-0" />
+                  <span>AGENDA</span>
+                </button>
+              )}
 
               {/* 2. AVALIAÇÕES item */}
               <button
@@ -1829,6 +1868,25 @@ const EliteHubApp: FC<{
                   <LayoutDashboard className={`w-4 h-4 shrink-0 ${activeTab === "dash" && dashboardSubTab === "pro" && !aiModelingResult ? "text-brand-primary" : "text-slate-500"}`} />
                   <span>Painel Geral</span>
                 </button>
+
+                {/* Agenda de Aulas Tab */}
+                {user?.role === "coach" && (
+                  <button
+                    onClick={() => {
+                      setIsAiChatOpen(false);
+                      setActiveTab("agenda");
+                      setAiModelingResult(null);
+                    }}
+                    className={`flex items-center gap-3 w-full px-4 py-3.5 rounded-xl text-left text-xs font-bold uppercase tracking-wider transition-all duration-300 ${
+                      activeTab === "agenda"
+                        ? "border border-brand-primary/20 bg-gradient-to-r from-brand-primary/10 to-transparent text-brand-primary shadow-[0_0_15px_rgba(16,185,129,0.06)]"
+                        : "text-slate-400 hover:text-white hover:bg-slate-900/40 border border-transparent"
+                    }`}
+                  >
+                    <CalendarCheck2 className={`w-4 h-4 shrink-0 ${activeTab === "agenda" ? "text-brand-primary" : "text-slate-500"}`} />
+                    <span>Agenda</span>
+                  </button>
+                )}
 
                 {/* Atletas Management Dropdown Tab */}
                 {user?.role !== "athlete" && (
@@ -2286,6 +2344,7 @@ const EliteHubApp: FC<{
                         </span>
                         <h2 className="text-2xl sm:text-3xl md:text-4xl lg:text-5xl font-black italic uppercase tracking-tighter text-white leading-tight break-words">
                           {activeTab === "dash" && "Performance Lab"}
+                          {activeTab === "agenda" && "Agenda de Aulas"}
                           {activeTab === "training" && "Training Zone"}
                           {activeTab === "assessment" && "Elite Testing"}
                           {activeTab === "ai-modeling" && "AI Modeling"}
@@ -2381,6 +2440,28 @@ const EliteHubApp: FC<{
                           <Plus className="w-4 h-4 sm:w-5 sm:h-5 group-hover:rotate-90 transition-transform" />
                           <span className="whitespace-nowrap">Novo Cadastro</span>
                         </button>
+
+                        {/* Botão rápido de Agenda na Barra de Ferramentas */}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsAiChatOpen(false);
+                            setAiModelingResult(null);
+                            setActiveTab((prev) => (prev === "agenda" ? "dash" : "agenda"));
+                          }}
+                          title="Agenda de Aulas (Horários, OK e Fechamento)"
+                          aria-label="Agenda de Aulas"
+                          className={`flex items-center justify-center gap-2 px-3.5 sm:px-4 py-3 sm:py-3.5 rounded-2xl transition-all cursor-pointer shadow-lg shrink-0 ${
+                            activeTab === "agenda"
+                              ? "bg-brand-primary text-slate-950 font-black shadow-[0_0_25px_rgba(16,185,129,0.35)]"
+                              : "bg-slate-950/80 border border-slate-800 hover:border-brand-primary/50 text-brand-primary hover:text-white font-black"
+                          }`}
+                        >
+                          <CalendarCheck2 className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+                          <span className="text-[10px] sm:text-[11px] uppercase tracking-wider whitespace-nowrap">
+                            Agenda
+                          </span>
+                        </button>
                       </>
                     )}
 
@@ -2457,6 +2538,15 @@ const EliteHubApp: FC<{
               {activeTab === "info" ? (
                 <div className="w-full max-w-7xl mx-auto px-4 py-4 animate-in fade-in duration-500">
                   <AthleteGuide role={user?.role} />
+                </div>
+              ) : activeTab === "agenda" && user.role === "coach" ? (
+                <div className="w-full py-2 animate-in fade-in duration-300">
+                  <ClassAgendaView
+                    user={user}
+                    athletes={athletes}
+                    readOnly={isSupervisedToken(user?.token)}
+                    onOpenBilling={() => navigate("/assinaturas")}
+                  />
                 </div>
               ) : activeTab === "competitions" && user.role === "coach" ? (
                 <div className="w-full max-w-5xl mx-auto px-2 sm:px-4 py-4">

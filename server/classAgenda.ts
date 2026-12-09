@@ -1,0 +1,946 @@
+import { Router, RequestHandler } from 'express';
+import type { Pool } from 'pg';
+import { randomUUID } from 'node:crypto';
+
+const VALID_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const VALID_MONTH_RE = /^\d{4}-\d{2}$/;
+const VALID_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const VALID_UUID_RE = /^[a-f0-9-]{36}$/i;
+const VALID_COLORS = new Set(['emerald', 'blue', 'amber', 'violet', 'rose', 'cyan']);
+const VALID_STATUSES = new Set(['scheduled', 'completed', 'missed', 'cancelled']);
+const VALID_METHODS = new Set(['pix', 'cash', 'transfer', 'card', 'payment_link', 'courtesy']);
+
+const AGENDA_DDL_STATEMENTS = [
+  `CREATE SCHEMA IF NOT EXISTS lb_agenda`,
+  `CREATE TABLE IF NOT EXISTS lb_agenda.slots (
+    id uuid PRIMARY KEY,
+    organization_id text NOT NULL,
+    athlete_id text,
+    student_name text NOT NULL,
+    weekday smallint NOT NULL CHECK (weekday BETWEEN 0 AND 6),
+    start_time text NOT NULL,
+    duration_minutes integer NOT NULL DEFAULT 60 CHECK (duration_minutes BETWEEN 15 AND 480),
+    price_cents integer NOT NULL DEFAULT 0 CHECK (price_cents >= 0),
+    color text NOT NULL DEFAULT 'emerald',
+    note text NOT NULL DEFAULT '',
+    active_from date NOT NULL,
+    archived_on date,
+    created_by text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_lb_agenda_slots_org ON lb_agenda.slots(organization_id, weekday)`,
+  `CREATE TABLE IF NOT EXISTS lb_agenda.sessions (
+    id uuid PRIMARY KEY,
+    organization_id text NOT NULL,
+    slot_id uuid REFERENCES lb_agenda.slots(id) ON DELETE SET NULL,
+    athlete_id text,
+    student_name text NOT NULL,
+    session_date date NOT NULL,
+    start_time text NOT NULL,
+    duration_minutes integer NOT NULL DEFAULT 60 CHECK (duration_minutes BETWEEN 15 AND 480),
+    price_cents integer NOT NULL DEFAULT 0 CHECK (price_cents >= 0),
+    color text NOT NULL DEFAULT 'emerald',
+    status text NOT NULL DEFAULT 'scheduled' CHECK (status IN ('scheduled','completed','missed','cancelled')),
+    note text NOT NULL DEFAULT '',
+    closing_id uuid,
+    updated_by text NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_lb_agenda_sessions_slot_date ON lb_agenda.sessions(slot_id, session_date) WHERE slot_id IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS idx_lb_agenda_sessions_org_date ON lb_agenda.sessions(organization_id, session_date)`,
+  `CREATE TABLE IF NOT EXISTS lb_agenda.closings (
+    id uuid PRIMARY KEY,
+    organization_id text NOT NULL,
+    month text NOT NULL,
+    student_key text NOT NULL,
+    athlete_id text,
+    student_name text NOT NULL,
+    sessions_count integer NOT NULL CHECK (sessions_count >= 0),
+    amount_cents integer NOT NULL CHECK (amount_cents >= 0),
+    method text NOT NULL DEFAULT 'pix',
+    paid_on date NOT NULL,
+    note text NOT NULL DEFAULT '',
+    voided_at timestamptz,
+    created_by text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_lb_agenda_closings_org_month ON lb_agenda.closings(organization_id, month)`,
+  `ALTER TABLE lb_agenda.slots ENABLE ROW LEVEL SECURITY`,
+  `ALTER TABLE lb_agenda.sessions ENABLE ROW LEVEL SECURITY`,
+  `ALTER TABLE lb_agenda.closings ENABLE ROW LEVEL SECURITY`,
+];
+
+const AGENDA_REVOKE_STATEMENTS = [
+  `REVOKE ALL ON SCHEMA lb_agenda FROM PUBLIC, anon, authenticated`,
+  `REVOKE ALL ON ALL TABLES IN SCHEMA lb_agenda FROM PUBLIC, anon, authenticated`,
+];
+
+let agendaSchemaInitialized = false;
+let agendaSchemaPromise: Promise<void> | null = null;
+
+export async function ensureAgendaSchema(pool: { query: (sql: string, params?: any[]) => Promise<any> }): Promise<void> {
+  if (agendaSchemaInitialized) return;
+  if (!agendaSchemaPromise) {
+    agendaSchemaPromise = (async () => {
+      for (const stmt of AGENDA_DDL_STATEMENTS) {
+        await pool.query(stmt);
+      }
+      for (const stmt of AGENDA_REVOKE_STATEMENTS) {
+        try {
+          await pool.query(stmt);
+        } catch {
+          // Ignore if anon/authenticated roles are absent in minimal test databases.
+        }
+      }
+      agendaSchemaInitialized = true;
+    })().catch((err) => {
+      agendaSchemaPromise = null;
+      throw err;
+    });
+  }
+  return agendaSchemaPromise;
+}
+
+export function resetAgendaSchemaCache(): void {
+  agendaSchemaInitialized = false;
+  agendaSchemaPromise = null;
+}
+
+export function isValidIsoDate(s: unknown): s is string {
+  if (typeof s !== 'string' || !VALID_DATE_RE.test(s)) return false;
+  const parsed = Date.parse(`${s}T12:00:00Z`);
+  if (!Number.isFinite(parsed)) return false;
+  return new Date(parsed).toISOString().slice(0, 10) === s;
+}
+
+export function isValidMonth(s: unknown): s is string {
+  if (typeof s !== 'string' || !VALID_MONTH_RE.test(s)) return false;
+  const [, mm] = s.split('-').map(Number);
+  return mm >= 1 && mm <= 12;
+}
+
+export function weekdayFromIso(iso: string): number {
+  return new Date(`${iso}T12:00:00Z`).getUTCDay();
+}
+
+export function addDaysIso(iso: string, delta: number): string {
+  const dt = new Date(`${iso}T12:00:00Z`);
+  dt.setUTCDate(dt.getUTCDate() + delta);
+  return dt.toISOString().slice(0, 10);
+}
+
+export function monthBounds(ym: string): { start: string; end: string } {
+  const [y, m] = ym.split('-').map(Number);
+  const start = `${ym}-01`;
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const end = `${ym}-${String(lastDay).padStart(2, '0')}`;
+  return { start, end };
+}
+
+export function todaySaoPaulo(): string {
+  return new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' });
+}
+
+export function makeStudentKey(athleteId?: string | null, studentName?: string): string {
+  if (athleteId && athleteId.trim()) return `athlete:${athleteId.trim()}`;
+  return `name:${String(studentName || '').trim().toLocaleLowerCase('pt-BR')}`;
+}
+
+function resolveScope(req: any) {
+  const organizationId = req.account?.organization_id || req.user?.organizationId;
+  const role = req.account?.role || req.user?.role;
+  const userId = req.account?.user_id || req.user?.id;
+  const supervision = req.user?.supervision === true;
+  if (!organizationId || !userId || role !== 'coach') return null;
+  return { organizationId: String(organizationId), userId: String(userId), supervision };
+}
+
+function normalizeSlotRow(r: any) {
+  return {
+    id: r.id,
+    athleteId: r.athlete_id || null,
+    studentName: r.student_name,
+    weekday: Number(r.weekday),
+    startTime: r.start_time,
+    durationMinutes: Number(r.duration_minutes || 60),
+    priceCents: Number(r.price_cents || 0),
+    color: r.color || 'emerald',
+    note: r.note || '',
+    activeFrom: typeof r.active_from === 'string' ? r.active_from.slice(0, 10) : new Date(r.active_from).toISOString().slice(0, 10),
+    archivedOn: r.archived_on
+      ? (typeof r.archived_on === 'string' ? r.archived_on.slice(0, 10) : new Date(r.archived_on).toISOString().slice(0, 10))
+      : null,
+  };
+}
+
+function normalizeSessionRow(r: any) {
+  return {
+    id: r.id,
+    virtualKey: r.slot_id ? `${r.slot_id}:${typeof r.session_date === 'string' ? r.session_date.slice(0, 10) : new Date(r.session_date).toISOString().slice(0, 10)}` : r.id,
+    slotId: r.slot_id || null,
+    athleteId: r.athlete_id || null,
+    studentName: r.student_name,
+    sessionDate: typeof r.session_date === 'string' ? r.session_date.slice(0, 10) : new Date(r.session_date).toISOString().slice(0, 10),
+    startTime: r.start_time,
+    durationMinutes: Number(r.duration_minutes || 60),
+    priceCents: Number(r.price_cents || 0),
+    color: r.color || 'emerald',
+    status: r.status as 'scheduled' | 'completed' | 'missed' | 'cancelled',
+    note: r.note || '',
+    closingId: r.closing_id || null,
+    isRecurring: Boolean(r.slot_id),
+  };
+}
+
+function materializeRange(
+  start: string,
+  end: string,
+  slots: ReturnType<typeof normalizeSlotRow>[],
+  sessions: ReturnType<typeof normalizeSessionRow>[]
+) {
+  const bySlotAndDate = new Map<string, ReturnType<typeof normalizeSessionRow>>();
+  const oneOffs: ReturnType<typeof normalizeSessionRow>[] = [];
+
+  for (const s of sessions) {
+    if (s.slotId) {
+      bySlotAndDate.set(`${s.slotId}:${s.sessionDate}`, s);
+    } else if (s.status !== 'cancelled') {
+      oneOffs.push(s);
+    }
+  }
+
+  const events: Array<{
+    id: string | null;
+    virtualKey: string;
+    slotId: string | null;
+    athleteId: string | null;
+    studentName: string;
+    sessionDate: string;
+    startTime: string;
+    durationMinutes: number;
+    priceCents: number;
+    color: string;
+    status: 'scheduled' | 'completed' | 'missed' | 'cancelled';
+    note: string;
+    closingId: string | null;
+    isRecurring: boolean;
+  }> = [...oneOffs];
+
+  let cursor = start;
+  while (cursor <= end) {
+    const wd = weekdayFromIso(cursor);
+    for (const slot of slots) {
+      if (slot.weekday !== wd) continue;
+      if (cursor < slot.activeFrom) continue;
+      if (slot.archivedOn && cursor >= slot.archivedOn) continue;
+
+      const key = `${slot.id}:${cursor}`;
+      const existing = bySlotAndDate.get(key);
+      if (existing) {
+        if (existing.status !== 'cancelled') {
+          events.push(existing);
+        }
+      } else {
+        events.push({
+          id: null,
+          virtualKey: key,
+          slotId: slot.id,
+          athleteId: slot.athleteId,
+          studentName: slot.studentName,
+          sessionDate: cursor,
+          startTime: slot.startTime,
+          durationMinutes: slot.durationMinutes,
+          priceCents: slot.priceCents,
+          color: slot.color,
+          status: 'scheduled',
+          note: slot.note,
+          closingId: null,
+          isRecurring: true,
+        });
+      }
+    }
+    cursor = addDaysIso(cursor, 1);
+  }
+
+  events.sort((a, b) => {
+    if (a.sessionDate !== b.sessionDate) return a.sessionDate.localeCompare(b.sessionDate);
+    if (a.startTime !== b.startTime) return a.startTime.localeCompare(b.startTime);
+    return a.studentName.localeCompare(b.studentName, 'pt-BR');
+  });
+
+  return events;
+}
+
+export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
+  const router = Router();
+  router.use((_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+  router.use(authenticate);
+
+  // Ensure schema on first agenda call
+  router.use(async (_req, res, next) => {
+    try {
+      await ensureAgendaSchema(pool);
+      next();
+    } catch (err: any) {
+      console.error('[Agenda] schema init:', err?.message || err);
+      res.status(503).json({ error: 'Agenda temporariamente indisponível.' });
+    }
+  });
+
+  // GET /api/agenda/range?start=YYYY-MM-DD&end=YYYY-MM-DD
+  router.get('/range', async (req: any, res) => {
+    const scope = resolveScope(req);
+    if (!scope) return res.status(403).json({ error: 'Acesso exclusivo do treinador.' });
+
+    const today = todaySaoPaulo();
+    const start = isValidIsoDate(req.query.start) ? req.query.start : addDaysIso(today, -weekdayFromIso(today));
+    const end = isValidIsoDate(req.query.end) ? req.query.end : addDaysIso(start, 6);
+    if (end < start) return res.status(400).json({ error: 'Intervalo de datas inválido.' });
+    const diffDays = Math.round((Date.parse(`${end}T12:00:00Z`) - Date.parse(`${start}T12:00:00Z`)) / 86400000);
+    if (diffDays > 45) return res.status(400).json({ error: 'Consulte no máximo 45 dias por vez.' });
+
+    try {
+      const [slotsRes, sessionsRes, athletesRes, customStudentsRes] = await Promise.all([
+        pool.query(
+          `SELECT * FROM lb_agenda.slots
+           WHERE organization_id = $1 AND active_from <= $3::date AND (archived_on IS NULL OR archived_on > $2::date)
+           ORDER BY weekday ASC, start_time ASC, student_name ASC`,
+          [scope.organizationId, start, end]
+        ),
+        pool.query(
+          `SELECT * FROM lb_agenda.sessions
+           WHERE organization_id = $1 AND session_date BETWEEN $2::date AND $3::date
+           ORDER BY session_date ASC, start_time ASC`,
+          [scope.organizationId, start, end]
+        ),
+        pool.query(
+          `SELECT a.id, a.name, a.modality
+           FROM public.athletes a
+           JOIN lb_accounts.athlete_scopes s ON s.athlete_id = a.id
+           WHERE s.organization_id = $1
+             AND NOT EXISTS (SELECT 1 FROM lb_accounts.athlete_archives ar WHERE ar.athlete_id = a.id)
+           ORDER BY a.name ASC`,
+          [scope.organizationId]
+        ).catch(() => ({ rows: [] })),
+        pool.query(
+          `SELECT DISTINCT student_name, athlete_id, MAX(price_cents)::integer AS last_price_cents
+           FROM (
+             SELECT student_name, athlete_id, price_cents FROM lb_agenda.slots WHERE organization_id = $1
+             UNION ALL
+             SELECT student_name, athlete_id, price_cents FROM lb_agenda.sessions WHERE organization_id = $1
+           ) t
+           GROUP BY student_name, athlete_id`,
+          [scope.organizationId]
+        ),
+      ]);
+
+      const slots = slotsRes.rows.map(normalizeSlotRow);
+      const sessions = sessionsRes.rows.map(normalizeSessionRow);
+      const events = materializeRange(start, end, slots, sessions);
+
+      const priceMap = new Map<string, number>();
+      const extraStudents: Array<{ athleteId: string | null; name: string; defaultPriceCents: number; isAthlete: boolean }> = [];
+      const seenKeys = new Set<string>();
+
+      for (const row of customStudentsRes.rows) {
+        const key = makeStudentKey(row.athlete_id, row.student_name);
+        priceMap.set(key, Number(row.last_price_cents || 0));
+      }
+
+      const students: Array<{ athleteId: string | null; name: string; modality?: string; defaultPriceCents: number; isAthlete: boolean }> = [];
+      for (const a of athletesRes.rows) {
+        const key = makeStudentKey(a.id, a.name);
+        seenKeys.add(key);
+        students.push({
+          athleteId: a.id,
+          name: a.name,
+          modality: a.modality || '',
+          defaultPriceCents: priceMap.get(key) || 0,
+          isAthlete: true,
+        });
+      }
+      for (const row of customStudentsRes.rows) {
+        const key = makeStudentKey(row.athlete_id, row.student_name);
+        if (!seenKeys.has(key) && row.student_name) {
+          seenKeys.add(key);
+          extraStudents.push({
+            athleteId: row.athlete_id || null,
+            name: row.student_name,
+            defaultPriceCents: Number(row.last_price_cents || 0),
+            isAthlete: Boolean(row.athlete_id),
+          });
+        }
+      }
+      students.push(...extraStudents);
+      students.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+
+      res.json({ today, start, end, events, slots, students });
+    } catch (err: any) {
+      console.error('[Agenda] range error:', err?.message || err);
+      res.status(503).json({ error: 'Não foi possível carregar a agenda.' });
+    }
+  });
+
+  // POST /api/agenda/slots — add recurring weekly slot(s) for 1+ weekdays
+  router.post('/slots', async (req: any, res) => {
+    const scope = resolveScope(req);
+    if (!scope || scope.supervision) return res.status(403).json({ error: 'Sem permissão para alterar a agenda.' });
+
+    const { athleteId, studentName, weekdays, startTime, durationMinutes = 60, priceCents = 0, color = 'emerald', note = '', activeFrom } = req.body || {};
+    const cleanName = typeof studentName === 'string' ? studentName.trim() : '';
+    if (!cleanName || cleanName.length > 150) return res.status(400).json({ error: 'Informe o nome do aluno.' });
+    if (!Array.isArray(weekdays) || weekdays.length === 0 || weekdays.length > 7) {
+      return res.status(400).json({ error: 'Selecione ao menos um dia da semana.' });
+    }
+    const cleanWeekdays = [...new Set(weekdays.map(Number))];
+    if (cleanWeekdays.some(w => !Number.isInteger(w) || w < 0 || w > 6)) {
+      return res.status(400).json({ error: 'Dia da semana inválido.' });
+    }
+    if (typeof startTime !== 'string' || !VALID_TIME_RE.test(startTime)) {
+      return res.status(400).json({ error: 'Informe o horário no formato HH:MM.' });
+    }
+    const dur = Number(durationMinutes);
+    if (!Number.isInteger(dur) || dur < 15 || dur > 480) {
+      return res.status(400).json({ error: 'Duração deve estar entre 15 e 480 minutos.' });
+    }
+    const price = Number(priceCents);
+    if (!Number.isSafeInteger(price) || price < 0 || price > 100000000) {
+      return res.status(400).json({ error: 'Valor por aula inválido.' });
+    }
+    const cleanColor = typeof color === 'string' && VALID_COLORS.has(color) ? color : 'emerald';
+    const cleanNote = typeof note === 'string' ? note.trim().slice(0, 500) : '';
+    const startFrom = isValidIsoDate(activeFrom) ? activeFrom : todaySaoPaulo();
+    const cleanAthleteId = typeof athleteId === 'string' && athleteId.trim() ? athleteId.trim() : null;
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      if (cleanAthleteId) {
+        const own = await client.query(
+          `SELECT 1 FROM lb_accounts.athlete_scopes WHERE organization_id = $1 AND athlete_id = $2`,
+          [scope.organizationId, cleanAthleteId]
+        );
+        if (!own.rows.length) {
+          await client.query('ROLLBACK');
+          return res.status(403).json({ error: 'Aluno não pertence à sua organização.' });
+        }
+      }
+      const created: any[] = [];
+      for (const wd of cleanWeekdays) {
+        const id = randomUUID();
+        const r = await client.query(
+          `INSERT INTO lb_agenda.slots(id, organization_id, athlete_id, student_name, weekday, start_time, duration_minutes, price_cents, color, note, active_from, created_by)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::date,$12) RETURNING *`,
+          [id, scope.organizationId, cleanAthleteId, cleanName, wd, startTime, dur, price, cleanColor, cleanNote, startFrom, scope.userId]
+        );
+        created.push(normalizeSlotRow(r.rows[0]));
+      }
+      await client.query('COMMIT');
+      res.status(201).json({ slots: created });
+    } catch (err: any) {
+      await client.query('ROLLBACK').catch(() => {});
+      console.error('[Agenda] create slots:', err?.message || err);
+      res.status(503).json({ error: 'Não foi possível salvar os horários fixos.' });
+    } finally {
+      client.release();
+    }
+  });
+
+  // PATCH /api/agenda/slots/:id
+  router.patch('/slots/:id', async (req: any, res) => {
+    const scope = resolveScope(req);
+    if (!scope || scope.supervision) return res.status(403).json({ error: 'Sem permissão para alterar a agenda.' });
+    if (!VALID_UUID_RE.test(req.params.id)) return res.status(400).json({ error: 'Horário inválido.' });
+
+    const { studentName, startTime, durationMinutes, priceCents, color, note, weekday } = req.body || {};
+    const fields: string[] = [];
+    const params: any[] = [req.params.id, scope.organizationId];
+    const push = (col: string, val: any, cast = '') => {
+      params.push(val);
+      fields.push(`${col} = $${params.length}${cast}`);
+    };
+
+    if (studentName !== undefined) {
+      if (typeof studentName !== 'string' || !studentName.trim() || studentName.length > 150) return res.status(400).json({ error: 'Nome inválido.' });
+      push('student_name', studentName.trim());
+    }
+    if (startTime !== undefined) {
+      if (typeof startTime !== 'string' || !VALID_TIME_RE.test(startTime)) return res.status(400).json({ error: 'Horário inválido.' });
+      push('start_time', startTime);
+    }
+    if (durationMinutes !== undefined) {
+      const dur = Number(durationMinutes);
+      if (!Number.isInteger(dur) || dur < 15 || dur > 480) return res.status(400).json({ error: 'Duração inválida.' });
+      push('duration_minutes', dur);
+    }
+    if (priceCents !== undefined) {
+      const price = Number(priceCents);
+      if (!Number.isSafeInteger(price) || price < 0 || price > 100000000) return res.status(400).json({ error: 'Valor inválido.' });
+      push('price_cents', price);
+    }
+    if (color !== undefined && VALID_COLORS.has(color)) push('color', color);
+    if (note !== undefined) push('note', typeof note === 'string' ? note.trim().slice(0, 500) : '');
+    if (weekday !== undefined) {
+      const wd = Number(weekday);
+      if (!Number.isInteger(wd) || wd < 0 || wd > 6) return res.status(400).json({ error: 'Dia da semana inválido.' });
+      push('weekday', wd);
+    }
+    if (!fields.length) return res.status(400).json({ error: 'Nenhuma alteração informada.' });
+
+    try {
+      const r = await pool.query(
+        `UPDATE lb_agenda.slots SET ${fields.join(', ')} WHERE id = $1 AND organization_id = $2 RETURNING *`,
+        params
+      );
+      if (!r.rows.length) return res.status(404).json({ error: 'Horário não encontrado.' });
+      res.json({ slot: normalizeSlotRow(r.rows[0]) });
+    } catch (err: any) {
+      console.error('[Agenda] patch slot:', err?.message || err);
+      res.status(503).json({ error: 'Não foi possível atualizar o horário.' });
+    }
+  });
+
+  // POST /api/agenda/slots/:id/archive
+  router.post('/slots/:id/archive', async (req: any, res) => {
+    const scope = resolveScope(req);
+    if (!scope || scope.supervision) return res.status(403).json({ error: 'Sem permissão para alterar a agenda.' });
+    if (!VALID_UUID_RE.test(req.params.id)) return res.status(400).json({ error: 'Horário inválido.' });
+
+    const archiveFrom = isValidIsoDate(req.body?.archivedOn) ? req.body.archivedOn : todaySaoPaulo();
+    try {
+      const r = await pool.query(
+        `UPDATE lb_agenda.slots SET archived_on = $3::date WHERE id = $1 AND organization_id = $2 RETURNING *`,
+        [req.params.id, scope.organizationId, archiveFrom]
+      );
+      if (!r.rows.length) return res.status(404).json({ error: 'Horário não encontrado.' });
+      res.json({ archived: true, slot: normalizeSlotRow(r.rows[0]) });
+    } catch (err: any) {
+      console.error('[Agenda] archive slot:', err?.message || err);
+      res.status(503).json({ error: 'Não foi possível encerrar a recorrência.' });
+    }
+  });
+
+  // POST /api/agenda/sessions — create one-off class
+  router.post('/sessions', async (req: any, res) => {
+    const scope = resolveScope(req);
+    if (!scope || scope.supervision) return res.status(403).json({ error: 'Sem permissão para alterar a agenda.' });
+
+    const { athleteId, studentName, sessionDate, startTime, durationMinutes = 60, priceCents = 0, color = 'blue', status = 'scheduled', note = '' } = req.body || {};
+    const cleanName = typeof studentName === 'string' ? studentName.trim() : '';
+    if (!cleanName || cleanName.length > 150) return res.status(400).json({ error: 'Informe o nome do aluno.' });
+    if (!isValidIsoDate(sessionDate)) return res.status(400).json({ error: 'Data da aula inválida.' });
+    if (typeof startTime !== 'string' || !VALID_TIME_RE.test(startTime)) return res.status(400).json({ error: 'Horário inválido.' });
+    const dur = Number(durationMinutes);
+    if (!Number.isInteger(dur) || dur < 15 || dur > 480) return res.status(400).json({ error: 'Duração inválida.' });
+    const price = Number(priceCents);
+    if (!Number.isSafeInteger(price) || price < 0 || price > 100000000) return res.status(400).json({ error: 'Valor inválido.' });
+    const cleanStatus = typeof status === 'string' && VALID_STATUSES.has(status) ? status : 'scheduled';
+    const cleanColor = typeof color === 'string' && VALID_COLORS.has(color) ? color : 'blue';
+    const cleanNote = typeof note === 'string' ? note.trim().slice(0, 500) : '';
+    const cleanAthleteId = typeof athleteId === 'string' && athleteId.trim() ? athleteId.trim() : null;
+
+    try {
+      if (cleanAthleteId) {
+        const own = await pool.query(
+          `SELECT 1 FROM lb_accounts.athlete_scopes WHERE organization_id = $1 AND athlete_id = $2`,
+          [scope.organizationId, cleanAthleteId]
+        );
+        if (!own.rows.length) return res.status(403).json({ error: 'Aluno não pertence à sua organização.' });
+      }
+      const id = randomUUID();
+      const r = await pool.query(
+        `INSERT INTO lb_agenda.sessions(id, organization_id, slot_id, athlete_id, student_name, session_date, start_time, duration_minutes, price_cents, color, status, note, updated_by)
+         VALUES($1,$2,NULL,$3,$4,$5::date,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+        [id, scope.organizationId, cleanAthleteId, cleanName, sessionDate, startTime, dur, price, cleanColor, cleanStatus, cleanNote, scope.userId]
+      );
+      res.status(201).json({ session: normalizeSessionRow(r.rows[0]) });
+    } catch (err: any) {
+      console.error('[Agenda] create session:', err?.message || err);
+      res.status(503).json({ error: 'Não foi possível criar a aula.' });
+    }
+  });
+
+  // POST /api/agenda/mark — 1-click OK / Não dada / Pendente / Cancelar
+  router.post('/mark', async (req: any, res) => {
+    const scope = resolveScope(req);
+    if (!scope || scope.supervision) return res.status(403).json({ error: 'Sem permissão para alterar a agenda.' });
+
+    const { sessionId, slotId, sessionDate, status, startTime, durationMinutes, priceCents, note } = req.body || {};
+    if (typeof status !== 'string' || !VALID_STATUSES.has(status)) {
+      return res.status(400).json({ error: 'Status da aula inválido.' });
+    }
+    if (!isValidIsoDate(sessionDate)) {
+      return res.status(400).json({ error: 'Data da aula inválida.' });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      if (slotId) {
+        if (!VALID_UUID_RE.test(slotId)) {
+          await client.query('ROLLBACK');
+          return res.status(400).json({ error: 'Horário inválido.' });
+        }
+        const slotRes = await client.query(
+          `SELECT * FROM lb_agenda.slots WHERE id = $1 AND organization_id = $2`,
+          [slotId, scope.organizationId]
+        );
+        if (!slotRes.rows.length) {
+          await client.query('ROLLBACK');
+          return res.status(404).json({ error: 'Horário não encontrado.' });
+        }
+        const slot = slotRes.rows[0];
+        const existing = await client.query(
+          `SELECT * FROM lb_agenda.sessions WHERE slot_id = $1 AND session_date = $2::date FOR UPDATE`,
+          [slotId, sessionDate]
+        );
+        if (existing.rows[0]?.closing_id) {
+          await client.query('ROLLBACK');
+          return res.status(400).json({ error: 'Esta aula já foi incluída em um fechamento mensal. Reabra o fechamento para alterar.' });
+        }
+
+        const effectiveStart = typeof startTime === 'string' && VALID_TIME_RE.test(startTime) ? startTime : (existing.rows[0]?.start_time || slot.start_time);
+        const effectiveDur = durationMinutes !== undefined && Number.isInteger(Number(durationMinutes)) ? Number(durationMinutes) : Number(existing.rows[0]?.duration_minutes || slot.duration_minutes);
+        const effectivePrice = priceCents !== undefined && Number.isSafeInteger(Number(priceCents)) && Number(priceCents) >= 0 ? Number(priceCents) : Number(existing.rows[0]?.price_cents ?? slot.price_cents);
+        const effectiveNote = note !== undefined ? String(note).trim().slice(0, 500) : (existing.rows[0]?.note ?? slot.note ?? '');
+
+        const upserted = await client.query(
+          `INSERT INTO lb_agenda.sessions(id, organization_id, slot_id, athlete_id, student_name, session_date, start_time, duration_minutes, price_cents, color, status, note, updated_by, updated_at)
+           VALUES($1,$2,$3,$4,$5,$6::date,$7,$8,$9,$10,$11,$12,$13,now())
+           ON CONFLICT (slot_id, session_date) WHERE slot_id IS NOT NULL
+           DO UPDATE SET status = EXCLUDED.status, start_time = EXCLUDED.start_time, duration_minutes = EXCLUDED.duration_minutes,
+             price_cents = EXCLUDED.price_cents, note = EXCLUDED.note, updated_by = EXCLUDED.updated_by, updated_at = now()
+           RETURNING *`,
+          [randomUUID(), scope.organizationId, slotId, slot.athlete_id, slot.student_name, sessionDate, effectiveStart, effectiveDur, effectivePrice, slot.color, status, effectiveNote, scope.userId]
+        );
+        await client.query('COMMIT');
+        return res.json({ session: normalizeSessionRow(upserted.rows[0]) });
+      }
+
+      if (!sessionId || !VALID_UUID_RE.test(sessionId)) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Informe a aula para atualizar.' });
+      }
+      const existing = await client.query(
+        `SELECT * FROM lb_agenda.sessions WHERE id = $1 AND organization_id = $2 FOR UPDATE`,
+        [sessionId, scope.organizationId]
+      );
+      if (!existing.rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Aula não encontrada.' });
+      }
+      if (existing.rows[0].closing_id) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Esta aula já foi incluída em um fechamento mensal. Reabra o fechamento para alterar.' });
+      }
+
+      const row = existing.rows[0];
+      const effectiveStart = typeof startTime === 'string' && VALID_TIME_RE.test(startTime) ? startTime : row.start_time;
+      const effectiveDur = durationMinutes !== undefined && Number.isInteger(Number(durationMinutes)) ? Number(durationMinutes) : row.duration_minutes;
+      const effectivePrice = priceCents !== undefined && Number.isSafeInteger(Number(priceCents)) && Number(priceCents) >= 0 ? Number(priceCents) : row.price_cents;
+      const effectiveNote = note !== undefined ? String(note).trim().slice(0, 500) : row.note;
+
+      const updated = await client.query(
+        `UPDATE lb_agenda.sessions
+         SET status = $3, start_time = $4, duration_minutes = $5, price_cents = $6, note = $7, updated_by = $8, updated_at = now()
+         WHERE id = $1 AND organization_id = $2 RETURNING *`,
+        [sessionId, scope.organizationId, status, effectiveStart, effectiveDur, effectivePrice, effectiveNote, scope.userId]
+      );
+      await client.query('COMMIT');
+      res.json({ session: normalizeSessionRow(updated.rows[0]) });
+    } catch (err: any) {
+      await client.query('ROLLBACK').catch(() => {});
+      console.error('[Agenda] mark error:', err?.message || err);
+      res.status(503).json({ error: 'Não foi possível atualizar o status da aula.' });
+    } finally {
+      client.release();
+    }
+  });
+
+  // DELETE /api/agenda/sessions/:id — delete a one-off session (or mark slot occurrence cancelled)
+  router.delete('/sessions/:id', async (req: any, res) => {
+    const scope = resolveScope(req);
+    if (!scope || scope.supervision) return res.status(403).json({ error: 'Sem permissão para alterar a agenda.' });
+    if (!VALID_UUID_RE.test(req.params.id)) return res.status(400).json({ error: 'Aula inválida.' });
+
+    try {
+      const cur = await pool.query(
+        `SELECT * FROM lb_agenda.sessions WHERE id = $1 AND organization_id = $2`,
+        [req.params.id, scope.organizationId]
+      );
+      if (!cur.rows.length) return res.status(404).json({ error: 'Aula não encontrada.' });
+      if (cur.rows[0].closing_id) {
+        return res.status(400).json({ error: 'Esta aula pertence a um fechamento mensal. Reabra o fechamento antes de excluir.' });
+      }
+      if (cur.rows[0].slot_id) {
+        await pool.query(
+          `UPDATE lb_agenda.sessions SET status = 'cancelled', updated_by = $3, updated_at = now() WHERE id = $1 AND organization_id = $2`,
+          [req.params.id, scope.organizationId, scope.userId]
+        );
+      } else {
+        await pool.query(`DELETE FROM lb_agenda.sessions WHERE id = $1 AND organization_id = $2`, [req.params.id, scope.organizationId]);
+      }
+      res.json({ deleted: true });
+    } catch (err: any) {
+      console.error('[Agenda] delete session:', err?.message || err);
+      res.status(503).json({ error: 'Não foi possível remover a aula.' });
+    }
+  });
+
+  // GET /api/agenda/summary?month=YYYY-MM — monthly closing per student
+  router.get('/summary', async (req: any, res) => {
+    const scope = resolveScope(req);
+    if (!scope) return res.status(403).json({ error: 'Acesso exclusivo do treinador.' });
+
+    const today = todaySaoPaulo();
+    const month = isValidMonth(req.query.month) ? req.query.month : today.slice(0, 7);
+    const { start, end } = monthBounds(month);
+
+    try {
+      const [slotsRes, sessionsRes, closingsRes] = await Promise.all([
+        pool.query(
+          `SELECT * FROM lb_agenda.slots
+           WHERE organization_id = $1 AND active_from <= $3::date AND (archived_on IS NULL OR archived_on > $2::date)`,
+          [scope.organizationId, start, end]
+        ),
+        pool.query(
+          `SELECT * FROM lb_agenda.sessions
+           WHERE organization_id = $1 AND session_date BETWEEN $2::date AND $3::date`,
+          [scope.organizationId, start, end]
+        ),
+        pool.query(
+          `SELECT * FROM lb_agenda.closings
+           WHERE organization_id = $1 AND month = $2 AND voided_at IS NULL
+           ORDER BY created_at DESC`,
+          [scope.organizationId, month]
+        ),
+      ]);
+
+      const slots = slotsRes.rows.map(normalizeSlotRow);
+      const sessions = sessionsRes.rows.map(normalizeSessionRow);
+      const events = materializeRange(start, end, slots, sessions);
+
+      const closingMap = new Map<string, any[]>();
+      for (const c of closingsRes.rows) {
+        const list = closingMap.get(c.student_key) || [];
+        list.push({
+          id: c.id,
+          month: c.month,
+          studentKey: c.student_key,
+          studentName: c.student_name,
+          sessionsCount: Number(c.sessions_count || 0),
+          amountCents: Number(c.amount_cents || 0),
+          method: c.method,
+          paidOn: typeof c.paid_on === 'string' ? c.paid_on.slice(0, 10) : new Date(c.paid_on).toISOString().slice(0, 10),
+          note: c.note || '',
+        });
+        closingMap.set(c.student_key, list);
+      }
+
+      const studentsMap = new Map<
+        string,
+        {
+          studentKey: string;
+          athleteId: string | null;
+          studentName: string;
+          completedCount: number;
+          missedCount: number;
+          pendingPastCount: number;
+          scheduledFutureCount: number;
+          completedCents: number;
+          closedCents: number;
+          openCents: number;
+          openSessionIds: string[];
+          closings: any[];
+        }
+      >();
+
+      for (const ev of events) {
+        const sk = makeStudentKey(ev.athleteId, ev.studentName);
+        let row = studentsMap.get(sk);
+        if (!row) {
+          const closingsForStudent = closingMap.get(sk) || [];
+          const closedTotal = closingsForStudent.reduce((acc, c) => acc + c.amountCents, 0);
+          row = {
+            studentKey: sk,
+            athleteId: ev.athleteId,
+            studentName: ev.studentName,
+            completedCount: 0,
+            missedCount: 0,
+            pendingPastCount: 0,
+            scheduledFutureCount: 0,
+            completedCents: 0,
+            closedCents: closedTotal,
+            openCents: 0,
+            openSessionIds: [],
+            closings: closingsForStudent,
+          };
+          studentsMap.set(sk, row);
+        }
+
+        if (ev.status === 'completed') {
+          row.completedCount += 1;
+          row.completedCents += ev.priceCents;
+          if (!ev.closingId && ev.id) {
+            row.openCents += ev.priceCents;
+            row.openSessionIds.push(ev.id);
+          }
+        } else if (ev.status === 'missed') {
+          row.missedCount += 1;
+        } else if (ev.status === 'scheduled') {
+          if (ev.sessionDate <= today) {
+            row.pendingPastCount += 1;
+          } else {
+            row.scheduledFutureCount += 1;
+          }
+        }
+      }
+
+      // Include any student who has a closing record even if slots were later edited
+      for (const [sk, list] of closingMap.entries()) {
+        if (!studentsMap.has(sk) && list.length > 0) {
+          const closedTotal = list.reduce((acc, c) => acc + c.amountCents, 0);
+          studentsMap.set(sk, {
+            studentKey: sk,
+            athleteId: null,
+            studentName: list[0].studentName,
+            completedCount: 0,
+            missedCount: 0,
+            pendingPastCount: 0,
+            scheduledFutureCount: 0,
+            completedCents: closedTotal,
+            closedCents: closedTotal,
+            openCents: 0,
+            openSessionIds: [],
+            closings: list,
+          });
+        }
+      }
+
+      const students = Array.from(studentsMap.values()).sort((a, b) => {
+        if (b.openCents !== a.openCents) return b.openCents - a.openCents;
+        return a.studentName.localeCompare(b.studentName, 'pt-BR');
+      });
+
+      const totals = students.reduce(
+        (acc, s) => ({
+          totalCompletedClasses: acc.totalCompletedClasses + s.completedCount,
+          totalMissedClasses: acc.totalMissedClasses + s.missedCount,
+          totalPendingMark: acc.totalPendingMark + s.pendingPastCount,
+          totalEarnedCents: acc.totalEarnedCents + s.completedCents,
+          totalClosedCents: acc.totalClosedCents + s.closedCents,
+          totalOpenCents: acc.totalOpenCents + s.openCents,
+        }),
+        {
+          totalCompletedClasses: 0,
+          totalMissedClasses: 0,
+          totalPendingMark: 0,
+          totalEarnedCents: 0,
+          totalClosedCents: 0,
+          totalOpenCents: 0,
+        }
+      );
+
+      res.json({ month, today, totals, students });
+    } catch (err: any) {
+      console.error('[Agenda] summary error:', err?.message || err);
+      res.status(503).json({ error: 'Não foi possível calcular o fechamento do mês.' });
+    }
+  });
+
+  // POST /api/agenda/close-month — close open completed sessions for a student and record receipt
+  router.post('/close-month', async (req: any, res) => {
+    const scope = resolveScope(req);
+    if (!scope || scope.supervision) return res.status(403).json({ error: 'Sem permissão para fechar o mês.' });
+
+    const { month, studentKey, studentName, athleteId, sessionIds, amountCents, method = 'pix', paidOn, note = '' } = req.body || {};
+    if (!isValidMonth(month)) return res.status(400).json({ error: 'Mês inválido.' });
+    if (typeof studentKey !== 'string' || !studentKey.trim()) return res.status(400).json({ error: 'Aluno inválido.' });
+    if (!Array.isArray(sessionIds) || sessionIds.length === 0 || sessionIds.some((id: any) => !VALID_UUID_RE.test(id))) {
+      return res.status(400).json({ error: 'Nenhuma aula realizada selecionada para fechamento.' });
+    }
+    const cleanMethod = typeof method === 'string' && VALID_METHODS.has(method) ? method : 'pix';
+    const cleanPaidOn = isValidIsoDate(paidOn) ? paidOn : todaySaoPaulo();
+    const { start, end } = monthBounds(month);
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const sessionsRes = await client.query(
+        `SELECT * FROM lb_agenda.sessions
+         WHERE organization_id = $1
+           AND id = ANY($2::uuid[])
+           AND status = 'completed'
+           AND closing_id IS NULL
+           AND session_date BETWEEN $3::date AND $4::date
+         FOR UPDATE`,
+        [scope.organizationId, sessionIds, start, end]
+      );
+      if (sessionsRes.rows.length !== sessionIds.length) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Algumas aulas já foram fechadas ou não estão marcadas como OK neste mês.' });
+      }
+
+      const computedCents = sessionsRes.rows.reduce((acc: number, r: any) => acc + Number(r.price_cents || 0), 0);
+      const finalCents = amountCents !== undefined && Number.isSafeInteger(Number(amountCents)) && Number(amountCents) >= 0 ? Number(amountCents) : computedCents;
+      const closingId = randomUUID();
+      const resolvedName = (typeof studentName === 'string' && studentName.trim()) || sessionsRes.rows[0].student_name;
+      const resolvedAthleteId = (typeof athleteId === 'string' && athleteId.trim()) || sessionsRes.rows[0].athlete_id || null;
+
+      await client.query(
+        `INSERT INTO lb_agenda.closings(id, organization_id, month, student_key, athlete_id, student_name, sessions_count, amount_cents, method, paid_on, note, created_by)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::date,$11,$12)`,
+        [closingId, scope.organizationId, month, studentKey, resolvedAthleteId, resolvedName, sessionsRes.rows.length, finalCents, cleanMethod, cleanPaidOn, typeof note === 'string' ? note.trim().slice(0, 500) : '', scope.userId]
+      );
+      await client.query(
+        `UPDATE lb_agenda.sessions SET closing_id = $2, updated_at = now() WHERE organization_id = $1 AND id = ANY($3::uuid[])`,
+        [scope.organizationId, closingId, sessionIds]
+      );
+      await client.query('COMMIT');
+      res.status(201).json({ closingId, sessionsCount: sessionsRes.rows.length, amountCents: finalCents });
+    } catch (err: any) {
+      await client.query('ROLLBACK').catch(() => {});
+      console.error('[Agenda] close-month:', err?.message || err);
+      res.status(503).json({ error: 'Não foi possível registrar o fechamento.' });
+    } finally {
+      client.release();
+    }
+  });
+
+  // POST /api/agenda/closings/:id/void — reopen a closing if needed
+  router.post('/closings/:id/void', async (req: any, res) => {
+    const scope = resolveScope(req);
+    if (!scope || scope.supervision) return res.status(403).json({ error: 'Sem permissão para reabrir fechamento.' });
+    if (!VALID_UUID_RE.test(req.params.id)) return res.status(400).json({ error: 'Fechamento inválido.' });
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const r = await client.query(
+        `UPDATE lb_agenda.closings SET voided_at = now() WHERE id = $1 AND organization_id = $2 AND voided_at IS NULL RETURNING id`,
+        [req.params.id, scope.organizationId]
+      );
+      if (!r.rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Fechamento não encontrado.' });
+      }
+      await client.query(
+        `UPDATE lb_agenda.sessions SET closing_id = NULL, updated_at = now() WHERE organization_id = $1 AND closing_id = $2`,
+        [scope.organizationId, req.params.id]
+      );
+      await client.query('COMMIT');
+      res.json({ voided: true });
+    } catch (err: any) {
+      await client.query('ROLLBACK').catch(() => {});
+      console.error('[Agenda] void closing:', err?.message || err);
+      res.status(503).json({ error: 'Não foi possível reabrir o fechamento.' });
+    } finally {
+      client.release();
+    }
+  });
+
+  return router;
+}

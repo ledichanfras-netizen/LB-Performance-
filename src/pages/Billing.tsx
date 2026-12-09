@@ -7,16 +7,6 @@ import { BillingDuration, parseMoneyToCents, shiftBillingDate, suggestDueDate, v
 
 type Plan = { id: string; name: string; price_cents: number; duration_days: number; grace_days:number; calendar_months?: number | null; by_periodization?: boolean; audience: string; athlete_limit: number | null; deliveries:string;resources:string;archived:boolean };
 type Subscription = { id: string; user_id:string; athlete_id?: string | null; plan_id?: string; grace_days?: number; calendar_months?:number;by_periodization?:boolean; username: string; plan_name: string; status: string; valid_until: string | null; registered_on:string|null;price_cents:number;duration_days:number;audience:string };
-type ClassEntry = {
-  id: string;
-  userId: string;
-  username: string;
-  date: string; // YYYY-MM-DD
-  time: string; // HH:MM
-  priceCents: number;
-  status: 'completed' | 'cancelled';
-  note?: string;
-};
 type CancelModalState =
   | { type: 'entry' | 'plan' | 'subscription'; id: string; title: string; subtitle: string; description: string }
   | { type: 'invoice'; id: string; title: string; subtitle: string; description: string };
@@ -96,27 +86,7 @@ export default function Billing({ user }: { user: UserWithPlan }) {
   const [managingSub,setManagingSub]=useState<Subscription|null>(null);
   const [cancelModal,setCancelModal]=useState<CancelModalState|null>(null);
   const [cancelReason,setCancelReason]=useState('');
-
-  // Per-class ledger & schedule state for non-monthly / per-class students
-  const [classesLedger, setClassesLedger] = useState<ClassEntry[]>(() => {
-    try {
-      const saved = localStorage.getItem(`lb_classes_ledger_${user.token?.slice(0,10) || 'default'}`);
-      if (saved) return JSON.parse(saved);
-    } catch {}
-    return [];
-  });
-  useEffect(() => {
-    try {
-      localStorage.setItem(`lb_classes_ledger_${user.token?.slice(0,10) || 'default'}`, JSON.stringify(classesLedger));
-    } catch {}
-  }, [classesLedger]);
-
-  const [showClassModal, setShowClassModal] = useState(false);
-  const [classUserId, setClassUserId] = useState('');
-  const [classDate, setClassDate] = useState(todayStr);
-  const [classTime, setClassTime] = useState('08:00');
-  const [classPrice, setClassPrice] = useState('70,00');
-  const [classNote, setClassNote] = useState('');
+  const [agendaSummary,setAgendaSummary]=useState<{totals:{totalCompletedClasses:number;totalMissedClasses:number;totalPendingMark:number;totalOpenCents:number;totalClosedCents:number}}|null>(null);
 
   const location=useLocation();
   useEffect(()=>{if(data && location.hash)document.getElementById(location.hash==="#planos"?"pacotes":location.hash.slice(1))?.scrollIntoView({block:"start"});},[data,location.hash]);
@@ -165,12 +135,11 @@ export default function Billing({ user }: { user: UserWithPlan }) {
     setNewPeriod(null);
     setManagingSub(null);
     setCancelModal(null);
-    setShowClassModal(false);
     setCancelReason('');
     setError('');
   };
 
-  const hasOpenModal=Boolean(showSetup||creatingPlan||editingPlan||dateEdit||editingEntry||receiving||issuing||newPeriod||managingSub||cancelModal||showClassModal);
+  const hasOpenModal=Boolean(showSetup||creatingPlan||editingPlan||dateEdit||editingEntry||receiving||issuing||newPeriod||managingSub||cancelModal);
   useEffect(()=>{
     if(!hasOpenModal)return;
     const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!busy)closeAllModals();};
@@ -183,14 +152,6 @@ export default function Billing({ user }: { user: UserWithPlan }) {
   const openEditingPlan=(p:Plan)=>{closeAllModals();setEditingPlan(p);};
   const openNewPeriod=(s:Subscription)=>{closeAllModals();setNewPeriod(s);};
   const openManagingSub=(s:Subscription)=>{closeAllModals();setManagingSub(s);};
-  const openClassModal=()=>{
-    closeAllModals();
-    setClassDate(todayStr);
-    setClassTime('08:00');
-    setClassPrice('70,00');
-    setClassNote('');
-    setShowClassModal(true);
-  };
   const openDateEditor=(cfg:{entity:string;action:'date'|'edit';id:string;date:string;label:string;subtitle?:string})=>{
     closeAllModals();
     setDateEdit(cfg);
@@ -201,20 +162,6 @@ export default function Billing({ user }: { user: UserWithPlan }) {
     setReceiveAmount(inv.amount_cents>0?formatInputMoney(inv.amount_cents):'0,00');
     setReceiveMethod(inv.method&&['pix','cash','transfer','payment_link','courtesy','trial'].includes(inv.method)?inv.method:'pix');
     setReceivePeriodEnd(inv.period_end?String(inv.period_end).slice(0,10):'');
-  };
-  const openReceivingForAmount=(amountCents:number, studentName:string)=>{
-    closeAllModals();
-    setReceiving({
-      id: 'ad-hoc-'+crypto.randomUUID(),
-      username: studentName,
-      plan_name: 'Aulas Avulsas / Por Aula',
-      amount_cents: amountCents,
-      period_start: todayStr,
-      period_end: todayStr,
-    });
-    setReceiveAmount(formatInputMoney(amountCents));
-    setReceiveMethod('pix');
-    setReceivePeriodEnd(todayStr);
   };
   const openIssuing=(s:Subscription)=>{
     const pending=invoices.find(i=>i.subscription_id===s.id&&i.status==='pending');
@@ -243,11 +190,6 @@ export default function Billing({ user }: { user: UserWithPlan }) {
   };
 
   const invoiceAction=async(id:string,action:string,body:any={})=>{
-    if(id.startsWith('ad-hoc-')){
-      setMessage('Recebimento registrado com sucesso.');
-      setReceiving(null);
-      return;
-    }
     setBusy(true);setError('');setMessage('');
     try{
       await request(`invoices/${id}/${action}`,body);
@@ -263,6 +205,13 @@ export default function Billing({ user }: { user: UserWithPlan }) {
   };
   const load=async()=>{const [overview,entries,charges,totals]=await Promise.all([request('overview'),request('entries'),request('invoices'),request('invoices/summary')]);setData(overview);setHistory(entries);setInvoices(charges);setSummary(totals);};
   useEffect(()=>{load().catch(e=>setError(e.message));},[user.token]);
+  useEffect(()=>{
+    const monthParam=selectedMonth==='all'?todayStr.slice(0,7):selectedMonth;
+    fetch(`/api/agenda/summary?month=${monthParam}`,{headers:{Authorization:`Bearer ${user.token}`},cache:'no-store'})
+      .then(r=>r.ok?r.json():null)
+      .then(d=>{if(d?.totals)setAgendaSummary(d);})
+      .catch(()=>{});
+  },[user.token,selectedMonth,todayStr]);
   const saveSimpleMembership=async(body:any)=>{
     setBusy(true);setError('');setMessage('');
     try{await request('simple',body);await load();setShowSetup(false);setNewPeriod(null);setMessage(body.received?'Plano e recebimento registrados.':'Plano salvo. A cobrança está disponível em Cobranças e recebimentos.');return true;}
@@ -340,9 +289,8 @@ export default function Billing({ user }: { user: UserWithPlan }) {
       if(i.due_on&&String(i.due_on).length>=7)set.add(String(i.due_on).slice(0,7));
       if(i.paid_on&&String(i.paid_on).length>=7)set.add(String(i.paid_on).slice(0,7));
     });
-    classesLedger.forEach(c=>{if(c.date&&c.date.length>=7)set.add(c.date.slice(0,7));});
     return Array.from(set).sort().reverse();
-  },[history,invoices,classesLedger,todayStr]);
+  },[history,invoices,todayStr]);
 
   const normalizedSearch=search.toLocaleLowerCase('pt-BR').trim();
   const activeEntries=useMemo(()=>history.filter(e=>!e.voided_at),[history]);
@@ -390,30 +338,6 @@ export default function Billing({ user }: { user: UserWithPlan }) {
   const monthPendingTotal=monthPendingInvoices.reduce((acc,i)=>acc+Number(i.amount_cents||0),0);
   const voidedEntries=useMemo(()=>history.filter(e=>Boolean(e.voided_at)&&(selectedMonth==='all'||entryDateIso(e).startsWith(selectedMonth))),[history,selectedMonth]);
 
-  // Classes ledger filtered by selected month and search
-  const monthClasses = useMemo(() => {
-    return classesLedger.filter(c => {
-      if (selectedMonth !== 'all' && (!c.date || !c.date.startsWith(selectedMonth))) return false;
-      if (normalizedSearch && !c.username.toLocaleLowerCase('pt-BR').includes(normalizedSearch)) return false;
-      return true;
-    }).sort((a,b) => b.date.localeCompare(a.date));
-  }, [classesLedger, selectedMonth, normalizedSearch]);
-
-  const classSummaryByStudent = useMemo(() => {
-    const map = new Map<string, { userId: string; username: string; completedCount: number; cancelledCount: number; totalCents: number }>();
-    monthClasses.forEach(c => {
-      const existing = map.get(c.userId) || { userId: c.userId, username: c.username, completedCount: 0, cancelledCount: 0, totalCents: 0 };
-      if (c.status === 'completed') {
-        existing.completedCount += 1;
-        existing.totalCents += Number(c.priceCents || 0);
-      } else {
-        existing.cancelledCount += 1;
-      }
-      map.set(c.userId, existing);
-    });
-    return Array.from(map.values()).sort((a,b) => b.totalCents - a.totalCents);
-  }, [monthClasses]);
-
   const renderEntryCard=(e:any)=>{
     const aud=e.audience||subAudienceMap.get(e.subscription_id)||'athlete';
     const planLabel=e.plan_name||subPlanMap.get(e.subscription_id)||'';
@@ -439,7 +363,7 @@ export default function Billing({ user }: { user: UserWithPlan }) {
     <h1 className="text-3xl font-bold">{data?.admin?'Mensalidades e recebimentos':'Minha assinatura'}</h1>
     <p>Organize pacotes sem valor fixo obrigatório, defina início, vencimento e data real do recebimento, e acompanhe os pagamentos por mês, atleta e treinador.</p>
     {message && <p role="status" className="billing-success">{message}</p>}
-    {data?.admin && !data.enforcementEnabled && <p className="bg-amber-100 text-amber-950 p-4 rounded-xl">Fase de implantação: o bloqueio automático por vencimento e limite de atletas está desativado. As assinaturas registram das condições comerciais, sem interromper os acessos atuais.</p>}
+    {data?.admin && !data.enforcementEnabled && <p className="bg-amber-100 text-amber-950 p-4 rounded-xl">Fase de implantação: o bloqueio automático por vencimento e limite de atletas está desativado. As assinaturas registram as condições comerciais, sem interromper os acessos atuais.</p>}
     {error && !hasOpenModal && <p role="alert" className="billing-alert">{error}</p>}
     {!data && !error && <p>Carregando…</p>}
     {data?.admin && <>
@@ -451,84 +375,24 @@ export default function Billing({ user }: { user: UserWithPlan }) {
     <section className="billing-toolbar"><div><h2 className="text-xl font-bold">Planos e liberação</h2><p>Cadastre o aluno no plano com datas separadas de início, vencimento e recebimento.</p></div><button type="button" className="billing-primary" onClick={openSetup}>Cadastrar mensalidade</button></section>
     </>}
 
-    {/* AGENDA E CONTROLE DE AULAS AVULSAS / POR AULA */}
+    {/* ATALHO INTEGRADO PARA A AGENDA DE AULAS (BANCO DE DADOS) */}
     {data?.admin && (
-      <section className="bg-slate-800 p-5 rounded-xl space-y-5">
+      <section className="bg-slate-800 p-5 rounded-xl space-y-3">
         <div className="billing-toolbar">
           <div>
-            <h2 className="text-xl font-bold">Controle de Aulas e Fechamento (Alunos por Aula)</h2>
-            <p className="text-sm opacity-80">Marque as aulas dadas (OK) ou faltas, acompanhe o total acumulado no mês e gere o recebimento.</p>
+            <h2 className="text-xl font-bold">Agenda de Aulas & Fechamento por Aula</h2>
+            <p className="text-sm opacity-80">
+              Controle os horários semanais, dê OK / Não dada na Agenda e feche o mês sincronizado entre celular, tablet e computador.
+            </p>
+            {agendaSummary && (
+              <p className="text-sm mt-2 text-green-300 font-bold">
+                Neste mês: {agendaSummary.totals.totalCompletedClasses} aula(s) OK · {agendaSummary.totals.totalMissedClasses} não dada(s) · Em aberto: {money(agendaSummary.totals.totalOpenCents)} · Fechado: {money(agendaSummary.totals.totalClosedCents)}
+              </p>
+            )}
           </div>
-          <button type="button" className="billing-primary" onClick={openClassModal}>+ Agendar / Registrar Aula</button>
-        </div>
-
-        {/* Resumo por aluno no mês */}
-        {classSummaryByStudent.length > 0 && (
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-2">
-            {classSummaryByStudent.map(s => (
-              <div key={s.userId} className="border border-slate-600 rounded-xl p-4 bg-slate-900/80 space-y-2">
-                <div className="flex justify-between items-start">
-                  <h4 className="font-bold text-base text-white">{s.username}</h4>
-                  <strong className="text-green-300 text-lg">{money(s.totalCents)}</strong>
-                </div>
-                <p className="text-xs text-slate-300">
-                  <strong>{s.completedCount}</strong> aula(s) realizada(s) · {s.cancelledCount} falta(s)
-                </p>
-                <div className="pt-1">
-                  <button
-                    type="button"
-                    className="billing-secondary text-xs py-1.5 px-3 w-full"
-                    onClick={() => openReceivingForAmount(s.totalCents, s.username)}
-                  >
-                    Registrar recebimento de {money(s.totalCents)}
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* Lista detalhada das aulas */}
-        <div className="space-y-3 pt-3 border-t border-slate-700">
-          <h3 className="text-base font-bold">Histórico de aulas do mês ({monthClasses.length})</h3>
-          {!monthClasses.length && <p className="text-sm opacity-80">Nenhuma aula registrada neste mês. Clique em “Agendar / Registrar Aula” acima.</p>}
-          <div className="space-y-2">
-            {monthClasses.map(c => (
-              <div key={c.id} className="border border-slate-700 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 bg-slate-900/50">
-                <div className="space-y-0.5">
-                  <p className="font-bold text-sm text-white">{c.username} <span className="text-xs font-normal opacity-75">· {day(c.date)} às {c.time}</span></p>
-                  <p className="text-xs text-slate-300">{money(c.priceCents)} por aula {c.note?`· ${c.note}`:''}</p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setClassesLedger(prev => prev.map(item => item.id === c.id ? { ...item, status: item.status === 'completed' ? 'cancelled' : 'completed' } : item));
-                    }}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-black uppercase transition-all ${
-                      c.status === 'completed'
-                        ? 'bg-green-600 text-white shadow-[0_0_12px_rgba(22,163,74,0.4)]'
-                        : 'bg-slate-700 text-slate-300 line-through opacity-70'
-                    }`}
-                  >
-                    {c.status === 'completed' ? '✓ Aula OK (Realizada)' : '✕ Não Realizada / Falta'}
-                  </button>
-                  <button
-                    type="button"
-                    title="Excluir aula"
-                    onClick={() => {
-                      if(window.confirm('Excluir este registro de aula?')) {
-                        setClassesLedger(prev => prev.filter(item => item.id !== c.id));
-                      }
-                    }}
-                    className="text-red-400 hover:text-red-300 p-1 font-bold text-sm"
-                  >
-                    🗑
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
+          <Link to="/hub?tab=agenda" className="billing-primary">
+            Abrir Agenda de Aulas
+          </Link>
         </div>
       </section>
     )}
@@ -638,47 +502,6 @@ export default function Billing({ user }: { user: UserWithPlan }) {
       {voidedEntries.length>0 && <details className="pt-2 border-t border-slate-600"><summary className="cursor-pointer text-sm font-bold opacity-80">Lançamentos cancelados no período ({voidedEntries.length})</summary><div className="space-y-2 pt-3">{voidedEntries.map(e=><div key={e.id} className="text-sm opacity-75 border border-slate-700 rounded-lg p-3">CANCELADO · {e.username} · {money(e.amount_cents)} · {day(entryDateIso(e))} · {methodLabels[e.method]||e.method} · {e.reason}</div>)}</div></details>}
       {paidEntriesAllForMonth.length===0&&monthPendingInvoices.length===0&&selectedMonth!=='all'&&<p className="text-xs opacity-70">Dica: use os botões de mês acima para navegar entre meses anteriores ou futuros.</p>}
     </section>
-
-    {/* MODAL: AGENDAR / REGISTRAR AULA AVULSA */}
-    {data?.admin && showClassModal && (
-      <BillingModal title="Agendar ou Registrar Aula" subtitle="Controle individual de aulas dadas e faltas por aluno" error={error} onClose={closeAllModals}>
-        <form className="space-y-4" onSubmit={e=>{
-          e.preventDefault();
-          const selectedUser = data.users.find(u => u.id === classUserId);
-          if(!selectedUser) { setError('Selecione o aluno.'); return; }
-          const priceCents = parseMoneyToCents(classPrice);
-          if(priceCents === null) { setError('Informe um valor válido por aula (ex.: 70,00).'); return; }
-          if(!validBillingDate(classDate)) { setError('Informe uma data válida.'); return; }
-
-          const newEntry: ClassEntry = {
-            id: crypto.randomUUID(),
-            userId: selectedUser.id,
-            username: selectedUser.username,
-            date: classDate,
-            time: classTime || '08:00',
-            priceCents,
-            status: 'completed',
-            note: classNote.trim() || undefined,
-          };
-
-          setClassesLedger(prev => [newEntry, ...prev]);
-          closeAllModals();
-          setMessage(`Aula de ${selectedUser.username} agendada/registrada com sucesso.`);
-        }}>
-          <label className="block">Aluno<select required value={classUserId} onChange={e=>setClassUserId(e.target.value)} className="billing-field w-full"><option value="">Selecione o aluno</option>{data.users.map(u=><option key={u.id} value={u.id}>{u.username}</option>)}</select></label>
-          <div className="grid sm:grid-cols-2 gap-4">
-            <label className="block">Data da aula<BrazilianDateInput required value={classDate} onChange={setClassDate} className="billing-field w-full"/></label>
-            <label className="block">Horário<input type="time" required value={classTime} onChange={e=>setClassTime(e.target.value)} className="billing-field w-full"/></label>
-          </div>
-          <label className="block">Valor combinado por aula (R$)<input required inputMode="decimal" value={classPrice} onChange={e=>setClassPrice(e.target.value)} placeholder="Ex.: 70,00" className="billing-field w-full"/></label>
-          <label className="block">Observação / Foco da aula (Opcional)<input type="text" maxLength={300} value={classNote} onChange={e=>setClassNote(e.target.value)} placeholder="Ex.: Treino de força de membros inferiores" className="billing-field w-full"/></label>
-          <div className="billing-actions">
-            <button disabled={busy} className="billing-primary">Salvar e Registrar Aula (OK)</button>
-            <button type="button" disabled={busy} className="billing-secondary" onClick={closeAllModals}>Cancelar</button>
-          </div>
-        </form>
-      </BillingModal>
-    )}
 
     {data?.admin && showSetup && (
       <BillingModal title="Cadastrar mensalidade" subtitle="Defina o plano, datas separadas de início e vencimento e o valor combinado com o atleta." error={error} onClose={closeAllModals}>

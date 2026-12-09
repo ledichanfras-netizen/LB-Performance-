@@ -30,6 +30,7 @@ import {
   Check,
   FileText,
   HardDrive,
+  CalendarCheck2,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import type { UserWithPlan, Athlete } from "../types";
@@ -569,6 +570,25 @@ export default function OptionsMenuModal({
                       </div>
                       <ChevronRight className="w-4 h-4 text-slate-500" />
                     </button>
+
+                    {user?.role === "coach" && (
+                      <button
+                        onClick={() => {
+                          onClose();
+                          navigate("/hub?tab=agenda");
+                        }}
+                        className="flex items-center justify-between p-3 rounded-xl bg-slate-800/40 hover:bg-slate-800 text-left transition-colors border border-slate-800 hover:border-slate-700"
+                      >
+                        <div className="flex items-center gap-3">
+                          <CalendarCheck2 className="w-4 h-4 text-emerald-400" />
+                          <div>
+                            <span className="text-xs font-bold text-white block">Agenda de Aulas</span>
+                            <span className="text-[10px] text-slate-400">Horários, aulas OK e fechamento</span>
+                          </div>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-slate-500" />
+                      </button>
+                    )}
 
                     {user?.platformAdmin && (
                       <button

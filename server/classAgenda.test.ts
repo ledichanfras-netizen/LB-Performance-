@@ -1,0 +1,253 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+import { readFile } from 'node:fs/promises';
+import { classAgendaRouter, resetAgendaSchemaCache } from './classAgenda';
+
+const { PGlite } = await import('@electric-sql/pglite');
+
+async function createAgendaFixture() {
+  resetAgendaSchemaCache();
+  const db = new PGlite();
+  await db.exec(`
+    CREATE ROLE anon;
+    CREATE ROLE authenticated;
+    CREATE TABLE public.users(id text PRIMARY KEY, username text, role text, athlete_id text);
+    CREATE TABLE public.athletes(id text PRIMARY KEY, name text, modality text);
+    INSERT INTO public.athletes(id, name, modality) VALUES ('ath-1', 'João Silva', 'Tênis'), ('ath-2', 'Maria Souza', 'Corrida');
+  `);
+  await db.exec(await readFile(new URL('accounts-schema.sql', import.meta.url), 'utf8'));
+  const orgA = '11111111-1111-4111-8111-111111111111';
+  const orgB = '22222222-2222-4222-8222-222222222222';
+  await db.query('INSERT INTO lb_accounts.organizations(id, name) VALUES($1, $2), ($3, $4)', [orgA, 'Org A', orgB, 'Org B']);
+  await db.query('INSERT INTO lb_accounts.athlete_scopes(athlete_id, organization_id) VALUES($1, $2), ($3, $4)', ['ath-1', orgA, 'ath-2', orgB]);
+
+  const poolAdapter = {
+    query: (sql: string, params?: any[]) => db.query(sql, params),
+    connect: async () => ({
+      query: (sql: string, params?: any[]) => db.query(sql, params),
+      release: () => {},
+    }),
+  } as any;
+
+  let currentUser: any = { id: 'coach-a', role: 'coach', organizationId: orgA };
+
+  const app = express();
+  app.use(express.json());
+  app.use(
+    '/api/agenda',
+    classAgendaRouter(poolAdapter, (req: any, _res, next) => {
+      req.user = currentUser;
+      req.account = {
+        user_id: currentUser.id,
+        role: currentUser.role,
+        organization_id: currentUser.organizationId,
+      };
+      next();
+    })
+  );
+
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((r) => server.once('listening', r));
+  const base = `http://127.0.0.1:${(server.address() as any).port}/api/agenda`;
+
+  const reqJson = async (path: string, method = 'GET', body?: any) => {
+    const res = await fetch(`${base}${path}`, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const json = await res.json().catch(() => ({}));
+    return { status: res.status, json };
+  };
+
+  return {
+    db,
+    orgA,
+    orgB,
+    setUser: (u: any) => {
+      currentUser = u;
+    },
+    reqJson,
+    close: async () => {
+      await new Promise<void>((r) => server.close(() => r()));
+      await db.close();
+    },
+  };
+}
+
+test('agenda supports recurring slots, 1-click OK/missed, archiving, and monthly closing', async () => {
+  const fx = await createAgendaFixture();
+  try {
+    // 1. Create Mon (1) and Wed (3) recurring slots for João at 08:00, R$ 80,00
+    const created = await fx.reqJson('/slots', 'POST', {
+      athleteId: 'ath-1',
+      studentName: 'João Silva',
+      weekdays: [1, 3],
+      startTime: '08:00',
+      durationMinutes: 60,
+      priceCents: 8000,
+      color: 'emerald',
+      activeFrom: '2026-12-01',
+    });
+    assert.equal(created.status, 201);
+    assert.equal(created.json.slots.length, 2);
+    const monSlot = created.json.slots.find((s: any) => s.weekday === 1);
+    const wedSlot = created.json.slots.find((s: any) => s.weekday === 3);
+    assert.ok(monSlot && wedSlot);
+
+    // 2. Fetch week 2026-12-07 (Mon) .. 2026-12-13 (Sun)
+    const week = await fx.reqJson('/range?start=2026-12-07&end=2026-12-13');
+    assert.equal(week.status, 200);
+    assert.equal(week.json.events.length, 2);
+    assert.equal(week.json.events[0].sessionDate, '2026-12-07');
+    assert.equal(week.json.events[0].status, 'scheduled');
+    assert.equal(week.json.events[1].sessionDate, '2026-12-09');
+
+    // 3. Mark Monday 2026-12-07 as OK (completed) and Wednesday 2026-12-09 as missed (não dada)
+    const markMon = await fx.reqJson('/mark', 'POST', {
+      slotId: monSlot.id,
+      sessionDate: '2026-12-07',
+      status: 'completed',
+    });
+    assert.equal(markMon.status, 200);
+    assert.equal(markMon.json.session.status, 'completed');
+
+    const markWed = await fx.reqJson('/mark', 'POST', {
+      slotId: wedSlot.id,
+      sessionDate: '2026-12-09',
+      status: 'missed',
+    });
+    assert.equal(markWed.status, 200);
+    assert.equal(markWed.json.session.status, 'missed');
+
+    // Re-marking same slot+date updates atomically without duplicate rows
+    const remarkWed = await fx.reqJson('/mark', 'POST', {
+      slotId: wedSlot.id,
+      sessionDate: '2026-12-09',
+      status: 'completed',
+    });
+    assert.equal(remarkWed.status, 200);
+    assert.equal(remarkWed.json.session.status, 'completed');
+
+    // Flip back to missed
+    await fx.reqJson('/mark', 'POST', {
+      slotId: wedSlot.id,
+      sessionDate: '2026-12-09',
+      status: 'missed',
+    });
+
+    // 4. Add one-off class for regular student without athlete profile
+    const oneOff = await fx.reqJson('/sessions', 'POST', {
+      studentName: 'Carlos Particular',
+      sessionDate: '2026-12-10',
+      startTime: '18:00',
+      durationMinutes: 60,
+      priceCents: 10000,
+      status: 'completed',
+    });
+    assert.equal(oneOff.status, 201);
+
+    // 5. Archive Mon slot starting 2026-12-14 -> 2026-12-07 stays intact, 2026-12-14 disappears
+    const arch = await fx.reqJson(`/slots/${monSlot.id}/archive`, 'POST', { archivedOn: '2026-12-14' });
+    assert.equal(arch.status, 200);
+    const nextWeek = await fx.reqJson('/range?start=2026-12-14&end=2026-12-20');
+    assert.equal(nextWeek.json.events.some((e: any) => e.slotId === monSlot.id), false);
+    assert.equal(nextWeek.json.events.some((e: any) => e.slotId === wedSlot.id), true);
+
+    // 6. Monthly closing summary for 2026-12
+    const sum = await fx.reqJson('/summary?month=2026-12');
+    assert.equal(sum.status, 200);
+    assert.equal(sum.json.totals.totalCompletedClasses, 2); // João Dec 7 + Carlos Dec 10
+    assert.equal(sum.json.totals.totalMissedClasses, 1); // João Dec 9
+    assert.equal(sum.json.totals.totalOpenCents, 18000);
+
+    const joaoSummary = sum.json.students.find((s: any) => s.studentName === 'João Silva');
+    assert.ok(joaoSummary);
+    assert.equal(joaoSummary.completedCount, 1);
+    assert.equal(joaoSummary.missedCount, 1);
+    assert.equal(joaoSummary.openCents, 8000);
+
+    // 7. Close João's open class in Dec 2026
+    const closed = await fx.reqJson('/close-month', 'POST', {
+      month: '2026-12',
+      studentKey: joaoSummary.studentKey,
+      studentName: joaoSummary.studentName,
+      athleteId: joaoSummary.athleteId,
+      sessionIds: joaoSummary.openSessionIds,
+      method: 'pix',
+      paidOn: '2026-12-12',
+    });
+    assert.equal(closed.status, 201);
+    assert.equal(closed.json.amountCents, 8000);
+
+    // Closed session cannot be mutated until reopened
+    const blockedEdit = await fx.reqJson('/mark', 'POST', {
+      slotId: monSlot.id,
+      sessionDate: '2026-12-07',
+      status: 'missed',
+    });
+    assert.equal(blockedEdit.status, 400);
+
+    // Void/reopen closing
+    const voided = await fx.reqJson(`/closings/${closed.json.closingId}/void`, 'POST', {});
+    assert.equal(voided.status, 200);
+
+    const sumAfterVoid = await fx.reqJson('/summary?month=2026-12');
+    assert.equal(sumAfterVoid.json.totals.totalClosedCents, 0);
+    assert.equal(sumAfterVoid.json.totals.totalOpenCents, 18000);
+  } finally {
+    await fx.close();
+  }
+});
+
+test('agenda enforces coach role, supervision read-only, and organization scope', async () => {
+  const fx = await createAgendaFixture();
+  try {
+    // Coach A creates slot for athlete in Org A
+    const s = await fx.reqJson('/slots', 'POST', {
+      athleteId: 'ath-1',
+      studentName: 'João Silva',
+      weekdays: [2],
+      startTime: '09:00',
+      priceCents: 7000,
+      activeFrom: '2026-12-01',
+    });
+    assert.equal(s.status, 201);
+    const slotId = s.json.slots[0].id;
+
+    // Cross-org athlete reference is denied
+    const crossAth = await fx.reqJson('/slots', 'POST', {
+      athleteId: 'ath-2',
+      studentName: 'Maria Souza',
+      weekdays: [2],
+      startTime: '10:00',
+      priceCents: 7000,
+    });
+    assert.equal(crossAth.status, 403);
+
+    // Athlete role is forbidden
+    fx.setUser({ id: 'student-1', role: 'athlete', organizationId: fx.orgA });
+    assert.equal((await fx.reqJson('/range?start=2026-12-07&end=2026-12-13')).status, 403);
+
+    // Supervised coach cannot mutate
+    fx.setUser({ id: 'coach-a', role: 'coach', organizationId: fx.orgA, supervision: true });
+    assert.equal((await fx.reqJson('/range?start=2026-12-07&end=2026-12-13')).status, 200);
+    assert.equal(
+      (await fx.reqJson('/mark', 'POST', { slotId, sessionDate: '2026-12-08', status: 'completed' })).status,
+      403
+    );
+
+    // Coach B cannot see or mark Coach A's slot
+    fx.setUser({ id: 'coach-b', role: 'coach', organizationId: fx.orgB });
+    const rangeB = await fx.reqJson('/range?start=2026-12-07&end=2026-12-13');
+    assert.equal(rangeB.status, 200);
+    assert.equal(rangeB.json.events.length, 0);
+    assert.equal(
+      (await fx.reqJson('/mark', 'POST', { slotId, sessionDate: '2026-12-08', status: 'completed' })).status,
+      404
+    );
+  } finally {
+    await fx.close();
+  }
+});
