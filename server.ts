@@ -28,6 +28,7 @@ import { ensureSportsSchema, ensureSportsSchemaOnce, resetSportsSchemaCache } fr
 import express from 'express';
 import { billingRouter } from './server/billing';
 import { classAgendaRouter } from './server/classAgenda';
+import { exerciseLibraryRouter } from './server/exerciseLibrary';
 import { resolveSupervisedAccount } from './server/supervisor';
 import { requireAIAccess } from './server/aiPolicy';
 import { liveMembership } from './server/liveMembership';
@@ -517,6 +518,7 @@ const scopedAccountRouter = accountRouter(pool, JWT_SECRET);
 apiRouter.use('/accounts', scopedAccountRouter);
 apiRouter.use('/billing', billingRouter(pool, authMiddleware));
 apiRouter.use('/agenda', classAgendaRouter(pool, authMiddleware));
+apiRouter.use('/exercise-library', exerciseLibraryRouter(pool, authMiddleware));
 apiRouter.use('/athletes', authMiddleware, workoutExecutionRouter(pool), workoutHistoryRouter(pool), reassessmentRouter(pool));
 
 // Minimal readiness check; diagnostics and credentials are never public.

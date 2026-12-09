@@ -1,6 +1,12 @@
 import { PeriodizationDescriptionEditor } from "./PeriodizationDescriptionEditor";
 import { useAccessibleDialog } from '../hooks/useAccessibleDialog';
-import { normalizeExerciseLibrary, normalizeExerciseLaterality } from "../utils/exerciseLaterality";
+import { normalizeExerciseLaterality } from "../utils/exerciseLaterality";
+import { buildCombinedExerciseLibrary, normalizeExerciseName } from "../utils/exerciseLibrarySync";
+import {
+  persistAndSyncExerciseLibrary,
+  readLocalExerciseLibrary,
+  syncExerciseLibraryWithServer,
+} from "../utils/exerciseLibraryClientSync";
 import { AdvancedMethodsCard } from "./AdvancedMethodsCard";
 import { UnilateralPrescriptionEditor } from "./UnilateralPrescriptionEditor";
 import { reconcilePrescriptionSets } from "../utils/prescriptionSets";
@@ -459,43 +465,21 @@ export const WorkoutEditorPremium: FC<WorkoutEditorPremiumProps> = ({
     }
   }, [athlete?.id]);
 
-  // Custom Exercises saved from AI or user customization to the library
-  const [customLibraryExercises, setCustomLibraryExercises] = useState<EnrichedExercise[]>(() => {
-    try {
-      const stored = localStorage.getItem("LB_CUSTOM_LIBRARY_EXERCISES");
-      return stored ? normalizeExerciseLibrary(JSON.parse(stored)) : [];
-    } catch (e) {
-      console.error("Erro ao carregar exercícios customizados:", e);
-      return [];
-    }
-  });
+  // Custom Exercises saved from AI or user customization to the library (deduplicated)
+  const [customLibraryExercises, setCustomLibraryExercises] = useState<EnrichedExercise[]>(() => readLocalExerciseLibrary().customExercises);
+  const [deletedExerciseIds, setDeletedExerciseIds] = useState<string[]>(() => readLocalExerciseLibrary().deletedExerciseIds);
+  const [isSyncingLibrary, setIsSyncingLibrary] = useState(false);
 
-  const [deletedExerciseIds, setDeletedExerciseIds] = useState<string[]>(() => {
-    try {
-      const stored = localStorage.getItem("LB_DELETED_LIBRARY_EXERCISES");
-      return stored ? JSON.parse(stored) : [];
-    } catch (e) {
-      console.error("Erro ao carregar exercícios deletados:", e);
-      return [];
-    }
-  });
-
-  // Keep state updated if other tabs change local storage
+  // Keep state updated if other tabs or server sync change local storage
   useEffect(() => {
     const handleStorageChange = () => {
-      try {
-        const storedCustom = localStorage.getItem("LB_CUSTOM_LIBRARY_EXERCISES");
-        if (storedCustom) setCustomLibraryExercises(normalizeExerciseLibrary(JSON.parse(storedCustom)));
-        const storedDeleted = localStorage.getItem("LB_DELETED_LIBRARY_EXERCISES");
-        if (storedDeleted) setDeletedExerciseIds(JSON.parse(storedDeleted));
-      } catch (e) {
-        console.error("Erro ao sincronizar localStorage:", e);
-      }
+      const next = readLocalExerciseLibrary();
+      setCustomLibraryExercises(next.customExercises);
+      setDeletedExerciseIds(next.deletedExerciseIds);
     };
     window.addEventListener("storage", handleStorageChange);
     window.addEventListener("custom-library-synced", handleStorageChange);
-    // Listen to custom local events if available, or just standard intervals
-    const interval = setInterval(handleStorageChange, 2000);
+    const interval = setInterval(handleStorageChange, 2500);
     return () => {
       window.removeEventListener("storage", handleStorageChange);
       window.removeEventListener("custom-library-synced", handleStorageChange);
@@ -503,30 +487,25 @@ export const WorkoutEditorPremium: FC<WorkoutEditorPremiumProps> = ({
     };
   }, []);
 
-  const combinedLibrary = useMemo(() => {
-    const customMap = new Map(customLibraryExercises.map(ex => [ex.id, ex]));
-    const list: EnrichedExercise[] = [];
-    
-    // Built-ins
-    ENRICHED_LIBRARY.forEach(builtIn => {
-      if (deletedExerciseIds.includes(builtIn.id)) return;
-      if (customMap.has(builtIn.id)) {
-        list.push(customMap.get(builtIn.id)!);
+  const handleManualSyncLibrary = async () => {
+    setIsSyncingLibrary(true);
+    try {
+      const res = await syncExerciseLibraryWithServer();
+      const next = readLocalExerciseLibrary();
+      setCustomLibraryExercises(next.customExercises);
+      setDeletedExerciseIds(next.deletedExerciseIds);
+      if (res.ok) {
+        toast.success(`Biblioteca sincronizada! ${res.totalCount} exercícios disponíveis.`);
       } else {
-        list.push(builtIn);
+        toast.error(res.error ? `Não foi possível sincronizar: ${res.error}` : "Não foi possível sincronizar agora.");
       }
-    });
-    
-    // Custom news
-    customLibraryExercises.forEach(custom => {
-      if (deletedExerciseIds.includes(custom.id)) return;
-      const isOverrideOfBuiltIn = ENRICHED_LIBRARY.some(b => b.id === custom.id);
-      if (!isOverrideOfBuiltIn) {
-        list.push(custom);
-      }
-    });
-    
-    return list;
+    } finally {
+      setIsSyncingLibrary(false);
+    }
+  };
+
+  const combinedLibrary = useMemo(() => {
+    return buildCombinedExerciseLibrary(ENRICHED_LIBRARY, customLibraryExercises, deletedExerciseIds);
   }, [customLibraryExercises, deletedExerciseIds]);
 
   // Modals / Confirmation States for Workout Editor
@@ -535,76 +514,83 @@ export const WorkoutEditorPremium: FC<WorkoutEditorPremiumProps> = ({
   const [exerciseToDelete, setExerciseToDelete] = useState<EnrichedExercise | null>(null);
   const [exerciseToClone, setExerciseToClone] = useState<EnrichedExercise | null>(null);
 
-  const handleSaveExercise = (updated: EnrichedExercise) => {
-    updated = normalizeExerciseLaterality(updated);
+  const handleSaveExercise = async (updated: EnrichedExercise) => {
+    const normalized: EnrichedExercise = {
+      ...normalizeExerciseLaterality(updated),
+      updatedAt: new Date().toISOString(),
+    } as EnrichedExercise;
     let updatedList = [...customLibraryExercises];
-    const index = updatedList.findIndex(x => x.id === updated.id);
+    const index = updatedList.findIndex(x => x.id === normalized.id);
     if (index >= 0) {
-      updatedList[index] = updated;
+      updatedList[index] = normalized;
     } else {
-      updatedList.unshift(updated);
+      updatedList.unshift(normalized);
     }
+    const updatedDeleted = deletedExerciseIds.filter(id => id !== normalized.id);
     setCustomLibraryExercises(updatedList);
-    localStorage.setItem("LB_CUSTOM_LIBRARY_EXERCISES", JSON.stringify(updatedList));
-    
-    // Trigger storage event so other components sync
-    window.dispatchEvent(new Event("storage"));
-
+    setDeletedExerciseIds(updatedDeleted);
     setIsEditorOpen(false);
     setExerciseToEdit(null);
-    toast.success(`${updated.name}" salvo com sucesso! 📚`);
+
+    const syncRes = await persistAndSyncExerciseLibrary({
+      customExercises: updatedList,
+      deletedExerciseIds: updatedDeleted,
+      restoreIds: [normalized.id],
+    });
+    toast.success(syncRes.ok
+      ? `"${normalized.name}" salvo e sincronizado na nuvem! 📚`
+      : `"${normalized.name}" salvo localmente (sincronização pendente). 📚`);
   };
 
-  const handleDeleteExercise = (id: string) => {
-    const updatedDeleted = [...deletedExerciseIds, id];
-    setDeletedExerciseIds(updatedDeleted);
-    localStorage.setItem("LB_DELETED_LIBRARY_EXERCISES", JSON.stringify(updatedDeleted));
-    
-    // Also remove from custom lists if present
+  const handleDeleteExercise = async (id: string) => {
+    const updatedDeleted = Array.from(new Set([...deletedExerciseIds, id]));
     const updatedCustom = customLibraryExercises.filter(x => x.id !== id);
+    setDeletedExerciseIds(updatedDeleted);
     setCustomLibraryExercises(updatedCustom);
-    localStorage.setItem("LB_CUSTOM_LIBRARY_EXERCISES", JSON.stringify(updatedCustom));
-    
-    // Trigger storage event so other components sync
-    window.dispatchEvent(new Event("storage"));
-
     setExerciseToDelete(null);
-    toast.success("Exercício excluído da biblioteca.");
+
+    const syncRes = await persistAndSyncExerciseLibrary({
+      customExercises: updatedCustom,
+      deletedExerciseIds: updatedDeleted,
+      removeIds: [id],
+    });
+    toast.success(syncRes.ok ? "Exercício excluído e sincronizado." : "Exercício excluído da biblioteca.");
   };
 
-  const handleCloneExercise = (item: EnrichedExercise) => {
+  const handleCloneExercise = async (item: EnrichedExercise) => {
     const newId = `custom-lib-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`;
     const cloned: EnrichedExercise = {
       ...item,
       id: newId,
       name: `${item.name} (CÓPIA)`,
       isFavorite: false,
-    };
+      updatedAt: new Date().toISOString(),
+    } as EnrichedExercise;
     
     const updatedList = [cloned, ...customLibraryExercises];
     setCustomLibraryExercises(updatedList);
-    localStorage.setItem("LB_CUSTOM_LIBRARY_EXERCISES", JSON.stringify(updatedList));
-    
-    // Trigger storage event so other components sync
-    window.dispatchEvent(new Event("storage"));
-
     setExerciseToClone(null);
-    toast.success(`${item.name}" clonado com sucesso como "${cloned.name}"!`);
-    
-    // Automatically open editor on the cloned exercise so they can modify it
     setExerciseToEdit(cloned);
     setIsEditorOpen(true);
+
+    const syncRes = await persistAndSyncExerciseLibrary({
+      customExercises: updatedList,
+      deletedExerciseIds,
+      restoreIds: [cloned.id],
+    });
+    toast.success(syncRes.ok
+      ? `"${item.name}" clonado e sincronizado como "${cloned.name}"!`
+      : `"${item.name}" clonado como "${cloned.name}"!`);
   };
 
-  const saveExerciseToLibrary = (ex: Partial<EnrichedExercise>) => {
+  const saveExerciseToLibrary = async (ex: Partial<EnrichedExercise>) => {
     if (!ex.name) {
       toast.error("Nome do exercício é obrigatório para salvar.");
       return;
     }
 
-    const nameLower = ex.name.toLowerCase().trim();
-    const isDuplicate = ENRICHED_LIBRARY.some(x => x.name.toLowerCase().trim() === nameLower) ||
-                        customLibraryExercises.some(x => x.name.toLowerCase().trim() === nameLower);
+    const nameNorm = normalizeExerciseName(ex.name);
+    const isDuplicate = combinedLibrary.some(x => normalizeExerciseName(x.name) === nameNorm);
 
     if (isDuplicate) {
       toast.error(`"${ex.name}" já existe na sua biblioteca.`);
@@ -615,7 +601,7 @@ export const WorkoutEditorPremium: FC<WorkoutEditorPremiumProps> = ({
 
     const newExercise: EnrichedExercise = {
       id: ex.id || `custom-lib-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-      name: ex.name,
+      name: ex.name.trim(),
       category: detectedCategory,
       muscleGroup: ex.muscleGroup || detectedCategory,
       defaultReps: ex.defaultReps || "10",
@@ -637,40 +623,63 @@ export const WorkoutEditorPremium: FC<WorkoutEditorPremiumProps> = ({
       musclesInvolved: ex.musclesInvolved || [ex.muscleGroup || "Geral"],
       tags: ex.tags || ["#Customizado", "#IA"],
       videoUrl: ex.videoUrl,
-      imageUrl: ex.imageUrl
-    };
+      imageUrl: ex.imageUrl,
+      updatedAt: new Date().toISOString(),
+    } as EnrichedExercise;
 
     const updated = [newExercise, ...customLibraryExercises];
+    const updatedDeleted = deletedExerciseIds.filter(id => id !== newExercise.id);
     setCustomLibraryExercises(updated);
-    localStorage.setItem("LB_CUSTOM_LIBRARY_EXERCISES", JSON.stringify(updated));
-    toast.success(`${ex.name}" salvo na biblioteca com sucesso! 📚`);
+    setDeletedExerciseIds(updatedDeleted);
+
+    const syncRes = await persistAndSyncExerciseLibrary({
+      customExercises: updated,
+      deletedExerciseIds: updatedDeleted,
+      restoreIds: [newExercise.id],
+    });
+    toast.success(syncRes.ok
+      ? `"${ex.name}" salvo e sincronizado na biblioteca! 📚`
+      : `"${ex.name}" salvo na biblioteca local! 📚`);
   };
 
-  const saveAllAiSuggestedExercises = () => {
+  const saveAllAiSuggestedExercises = async () => {
     if (aiSuggestedExercises.length === 0) return;
     let addedCount = 0;
+    const addedIds: string[] = [];
     const updated = [...customLibraryExercises];
 
     aiSuggestedExercises.forEach(sug => {
-      const nameLower = sug.name.toLowerCase().trim();
-      const isDuplicate = ENRICHED_LIBRARY.some(x => x.name.toLowerCase().trim() === nameLower) ||
-                          updated.some(x => x.name.toLowerCase().trim() === nameLower);
+      const nameNorm = normalizeExerciseName(sug.name);
+      const isDuplicate = combinedLibrary.some(x => normalizeExerciseName(x.name) === nameNorm) ||
+                          updated.some(x => normalizeExerciseName(x.name) === nameNorm);
 
       if (!isDuplicate) {
+        const newId = sug.id.startsWith("virtual-") ? `custom-lib-${Date.now()}-${Math.random().toString(36).substr(2, 4)}` : sug.id;
         const newExercise: EnrichedExercise = {
           ...sug,
-          id: sug.id.startsWith("virtual-") ? `custom-lib-${Date.now()}-${Math.random().toString(36).substr(2, 4)}` : sug.id,
-          tags: ["#IA-Salvo", "#Prescrição", ...(sug.tags || [])]
-        };
+          id: newId,
+          tags: ["#IA-Salvo", "#Prescrição", ...(sug.tags || [])],
+          updatedAt: new Date().toISOString(),
+        } as EnrichedExercise;
         updated.unshift(newExercise);
+        addedIds.push(newId);
         addedCount++;
       }
     });
 
     if (addedCount > 0) {
+      const addedSet = new Set(addedIds);
+      const updatedDeleted = deletedExerciseIds.filter(id => !addedSet.has(id));
       setCustomLibraryExercises(updated);
-      localStorage.setItem("LB_CUSTOM_LIBRARY_EXERCISES", JSON.stringify(updated));
-      toast.success(`${addedCount} exercícios da IA salvos na sua biblioteca! 📚`);
+      setDeletedExerciseIds(updatedDeleted);
+      const syncRes = await persistAndSyncExerciseLibrary({
+        customExercises: updated,
+        deletedExerciseIds: updatedDeleted,
+        restoreIds: addedIds,
+      });
+      toast.success(syncRes.ok
+        ? `${addedCount} exercícios da IA salvos e sincronizados! 📚`
+        : `${addedCount} exercícios da IA salvos localmente! 📚`);
     } else {
       toast.error("Todos os exercícios já estão na biblioteca.");
     }
@@ -2436,13 +2445,25 @@ export const WorkoutEditorPremium: FC<WorkoutEditorPremiumProps> = ({
             </div>
 
             {/* STREAMLINED EXERCISE COUNT INFO */}
-            <div className="flex items-center justify-between text-[10px] font-bold text-slate-500 shrink-0 px-1">
+            <div className="flex items-center justify-between gap-2 text-[10px] font-bold text-slate-500 shrink-0 px-1">
               <span>{filteredLibrary.length} exercícios disponíveis</span>
-              {searchQuery && (
-                <span className="text-slate-400 truncate max-w-[170px]">
-                  Filtro: "{searchQuery}"
-                </span>
-              )}
+              <div className="flex items-center gap-2">
+                {searchQuery && (
+                  <span className="text-slate-400 truncate max-w-[120px]">
+                    Filtro: "{searchQuery}"
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={handleManualSyncLibrary}
+                  disabled={isSyncingLibrary}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[9px] font-black uppercase tracking-wider text-[#39FF14] cursor-pointer disabled:opacity-60"
+                  title="Sincronizar biblioteca entre dispositivos sem duplicar"
+                >
+                  <RefreshCw className={`w-2.5 h-2.5 ${isSyncingLibrary ? "animate-spin" : ""}`} />
+                  <span>{isSyncingLibrary ? "Sincronizando" : "Sincronizar"}</span>
+                </button>
+              </div>
             </div>
 
             {/* HIGH-FIDELITY BENTO LIST */}

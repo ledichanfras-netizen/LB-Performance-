@@ -283,6 +283,14 @@ export const generalStrength = pgTable('general_strength', {
   createdAt: timestamp('created_at').defaultNow(),
 });
 
+export const organizationExerciseLibraries = pgTable('organization_exercise_libraries', {
+  organizationId: text('organization_id').primaryKey(),
+  customExercises: jsonb('custom_exercises').notNull().default([]),
+  deletedExerciseIds: jsonb('deleted_exercise_ids').notNull().default([]),
+  updatedBy: text('updated_by'),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
 // Relationships
 export const athletesRelations = relations(athletes, ({ many }) => ({
   wellness: many(wellness),

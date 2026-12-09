@@ -1,6 +1,7 @@
 import { ensureAbalakovTable } from './abalakov';
 import { externalSessionDetailsSQL } from './externalSessionDetails';
 import { ensureAgendaSchema } from './classAgenda';
+import { ensureExerciseLibrarySchema } from './exerciseLibrary';
 
 type Queryable = {
   query: (sql: string, params?: any[]) => Promise<any>;
@@ -205,6 +206,7 @@ export async function ensureSportsSchema(poolOrClient: Queryable): Promise<void>
       }
     }
     await ensureAgendaSchema(client).catch((err: any) => console.warn('[Schema] agenda:', err?.code || '', err?.message || err));
+    await ensureExerciseLibrarySchema(client).catch((err: any) => console.warn('[Schema] exercise_library:', err?.code || '', err?.message || err));
   } finally {
     leased?.release();
   }

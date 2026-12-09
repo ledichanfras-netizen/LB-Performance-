@@ -13,6 +13,7 @@ import {reviewPeriodization} from './components/PeriodizationProposalReview';
 import {generateAthleteDecisionMatrix} from './utils/decisionMatrixEngine';
 import { FollowUpType } from './utils/followUp';
 import { normalizeExerciseLibrary } from "./utils/exerciseLaterality";
+import { syncExerciseLibraryWithServer } from "./utils/exerciseLibraryClientSync";
 import { persistPeriodization } from './utils/periodizationSave';
 import { orderedExercises } from "./utils/exerciseOrder";
 
@@ -422,6 +423,7 @@ export const useAthletes = (token?: string | null) => {
 
       console.log('Buscando atletas do banco de forma resiliente...');
       const readRevision = saveRevisionRef.current;
+      syncExerciseLibraryWithServer({ token }).catch(() => undefined);
       const data = await api.loadAthletes(isSilent,'dashboard');
       if(activeTokenRef.current!==token)return false;
       setLoadError(null);
@@ -429,25 +431,6 @@ export const useAthletes = (token?: string | null) => {
       if (readRevision !== saveRevisionRef.current) return false;
       if (data) {
         if(readOnly || (token && data.filter(a=>a.id!=='meta-custom-library-exercises').length===0 && athletesRef.current.filter(a=>!a.id.startsWith('featured-') && !a.id.startsWith('model-')).length===0)){setAthletes(data.filter(a=>!a.id.startsWith('model-') && a.id!=='meta-custom-library-exercises'));setLastSyncedAt(new Date());lastSyncTimeRef.current=Date.now();return true;}
-        // Extract meta custom library if present
-        const metaRow = data.find(a => a.id === 'meta-custom-library-exercises');
-        if (metaRow && metaRow.injuryHistory) {
-          try {
-            const parsed = JSON.parse(metaRow.injuryHistory);
-            if (parsed && typeof parsed === 'object') {
-              if (Array.isArray(parsed.customLibraryExercises)) {
-                localStorage.setItem("LB_CUSTOM_LIBRARY_EXERCISES", JSON.stringify(parsed.customLibraryExercises));
-              }
-              if (Array.isArray(parsed.deletedExerciseIds)) {
-                localStorage.setItem("LB_DELETED_LIBRARY_EXERCISES", JSON.stringify(parsed.deletedExerciseIds));
-              }
-              window.dispatchEvent(new Event('custom-library-synced'));
-              console.log("[Sync] Biblioteca de exercícios sincronizada com sucesso do banco.");
-            }
-          } catch (e) {
-            console.warn("[Sync] Erro ao carregar biblioteca customizada do metaRow:", e);
-          }
-        }
 
         let filtered = data.filter(a => !a.id.startsWith('model-') && a.id !== 'meta-custom-library-exercises');
         
@@ -580,6 +563,7 @@ export const useAthletes = (token?: string | null) => {
         console.log('[Auto-Sync] Janela ativa e online após inatividade. Sincronizando dados em background...');
         lastSyncTimeRef.current = now;
         syncDataRef.current(true); // Silent sync
+        syncExerciseLibraryWithServer({ token }).catch(() => undefined);
       }
     };
 
@@ -597,6 +581,8 @@ export const useAthletes = (token?: string | null) => {
           if (event.data === 'sync_requested' || event.data === 'data_saved') {
             console.log('[Broadcast-Sync] Notificação de sincronização recebida de outra aba.');
             syncDataRef.current(true);
+          } else if (event.data === 'exercise_library_updated') {
+            syncExerciseLibraryWithServer({ token }).catch(() => undefined);
           }
         };
       }
@@ -613,70 +599,17 @@ export const useAthletes = (token?: string | null) => {
     };
   }, [token]);
 
-  // Intercept localStorage.setItem to auto-sync custom library exercises to database
+  // Bidirectional organization-scoped sync for custom exercise library on login/session mount
   useEffect(() => {
-    if(readOnly)return;
+    if (!token) return;
     try {
-      const originalSetItem = localStorage.setItem;
-      localStorage.setItem = function(key, value) {
-        if(key === "LB_CUSTOM_LIBRARY_EXERCISES") { try { value = JSON.stringify(normalizeExerciseLibrary(JSON.parse(value))); } catch {} }
-        try {
-          originalSetItem.apply(this, [key, value]);
-        } catch (e) {
-          originalSetItem(key, value);
-        }
-        
-        if (key === "LB_CUSTOM_LIBRARY_EXERCISES" || key === "LB_DELETED_LIBRARY_EXERCISES") {
-          // Trigger background sync
-          setTimeout(() => {
-            try {
-              const custom = JSON.parse(localStorage.getItem("LB_CUSTOM_LIBRARY_EXERCISES") || "[]");
-              const deleted = JSON.parse(localStorage.getItem("LB_DELETED_LIBRARY_EXERCISES") || "[]");
-              
-              const metaAthlete: Athlete = {
-                id: 'meta-custom-library-exercises',
-                name: 'Meta Custom Library Exercises',
-                dob: '2000-01-01',
-                gender: 'M',
-                modality: 'Meta',
-                injuryHistory: JSON.stringify({
-                  customLibraryExercises: custom,
-                  deletedExerciseIds: deleted
-                }),
-                workouts: [],
-                wellness: [],
-                externalSessions: [],
-                assessments: {} as any
-              };
-
-              console.log("[Auto-Sync] Salvando biblioteca de exercícios alterada no banco...", custom.length);
-              if (token) {
-                resilientFetch('/api/salvar', {
-                  method: 'POST',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${token}`
-                  },
-                  body: JSON.stringify([metaAthlete])
-                }).catch(e => console.warn("[Auto-Sync] Falha ao salvar biblioteca customizada via API:", e));
-              } else {
-                supabaseService.saveAthlete(metaAthlete).catch(e => console.warn("[Auto-Sync] Falha ao salvar biblioteca customizada via Supabase:", e));
-              }
-            } catch (err) {
-              console.warn("[Auto-Sync] Erro ao processar salvamento automático da biblioteca:", err);
-            }
-          }, 200);
-        }
-      };
-
       const storedLibrary = localStorage.getItem("LB_CUSTOM_LIBRARY_EXERCISES");
-      if(storedLibrary) { const repaired = JSON.stringify(normalizeExerciseLibrary(JSON.parse(storedLibrary))); if(repaired !== storedLibrary) localStorage.setItem("LB_CUSTOM_LIBRARY_EXERCISES", repaired); }
-      return () => {
-        localStorage.setItem = originalSetItem;
-      };
-    } catch (e) {
-      console.warn("Não foi possível interceptar localStorage.setItem:", e);
-    }
+      if (storedLibrary) {
+        const repaired = JSON.stringify(normalizeExerciseLibrary(JSON.parse(storedLibrary)));
+        if (repaired !== storedLibrary) localStorage.setItem("LB_CUSTOM_LIBRARY_EXERCISES", repaired);
+      }
+    } catch {}
+    syncExerciseLibraryWithServer({ token }).catch(() => undefined);
   }, [token]);
 
   const ensureAthleteLoaded=async(athleteId:string):Promise<Athlete>=>{
