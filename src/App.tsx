@@ -36,6 +36,10 @@ import {
   type SorenessPainType,
 } from "./utils/wellnessSoreness";
 import {
+  buildWellnessFormDefaults,
+  getLatestWellnessEntry,
+} from "./utils/wellnessDefaults";
+import {
   buildTriageReminderMessage,
   computeCalibratedLbx,
   computeCoachRosterTriage,
@@ -4988,6 +4992,7 @@ const EliteHubApp: FC<{
                 <WellnessForm
                   role={user.role}
                   isFemale={selected.gender === "F"}
+                  lastWellness={getLatestWellnessEntry(selected.wellness)}
                   onCancel={() => setModalState({ type: null })}
                   onSave={(d) => {
                     addWellness(selected.id, d);
@@ -15714,44 +15719,47 @@ const WellnessForm: FC<{
   onCancel: () => void;
   role: "coach" | "athlete";
   initialData?: any;
+  lastWellness?: WellnessEntry | null;
   isFemale?: boolean;
-}> = ({ onSave, onCancel, role, initialData, isFemale }) => {
-  const [data, setData] = useState(() => {
-    const base = initialData || {
-      fatigue: 0,
-      sleep: 0,
-      stress: 0,
-      soreness: 0,
-      mood: 0,
-      cognitiveLoad: 0,
-      travelFatigue: 0,
-      sleepQuality: 0,
-    };
-    return {
-      ...base,
-      menstrualPhase: base.menstrualPhase || "Nenhuma",
-      menstrualSymptoms: base.menstrualSymptoms || [],
-    };
-  });
-  const [date, setDate] = useState(
-    initialData?.date || getLocalDateString(),
+}> = ({ onSave, onCancel, role, initialData, lastWellness, isFemale }) => {
+  const initialDefaults = useMemo(
+    () =>
+      initialData
+        ? buildWellnessFormDefaults(initialData, { preserveDate: true })
+        : buildWellnessFormDefaults(lastWellness),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
   );
 
-  const [sleepStartTime, setSleepStartTime] = useState<string>(initialData?.sleepStartTime || "23:00");
-  const [wakeUpTime, setWakeUpTime] = useState<string>(initialData?.wakeUpTime || "07:00");
-  const [isMatchDay, setIsMatchDay] = useState<boolean>(initialData?.isMatchDay || false);
-  const [emotionalReadiness, setEmotionalReadiness] = useState<number>(initialData?.emotionalReadiness ?? 0);
-  const [psychologicalReadiness, setPsychologicalReadiness] = useState<number>(initialData?.psychologicalReadiness ?? 0);
-  const [psychologyNotes, setPsychologyNotes] = useState<string>(initialData?.psychologyNotes || "");
-  const [sorenessType, setSorenessType] = useState<SorenessPainType | undefined>(() =>
-    normalizeSorenessType(initialData?.sorenessType),
+  const [data, setData] = useState(() => initialDefaults.data);
+  const [date, setDate] = useState(initialDefaults.date);
+  const [sleepStartTime, setSleepStartTime] = useState<string>(initialDefaults.sleepStartTime);
+  const [wakeUpTime, setWakeUpTime] = useState<string>(initialDefaults.wakeUpTime);
+  const [isMatchDay, setIsMatchDay] = useState<boolean>(initialDefaults.isMatchDay);
+  const [emotionalReadiness, setEmotionalReadiness] = useState<number>(initialDefaults.emotionalReadiness);
+  const [psychologicalReadiness, setPsychologicalReadiness] = useState<number>(initialDefaults.psychologicalReadiness);
+  const [psychologyNotes, setPsychologyNotes] = useState<string>(initialDefaults.psychologyNotes);
+  const [sorenessType, setSorenessType] = useState<SorenessPainType | undefined>(initialDefaults.sorenessType);
+  const [sorenessRegions, setSorenessRegions] = useState<string[]>(initialDefaults.sorenessRegions);
+  const [sorenessNotes, setSorenessNotes] = useState<string>(initialDefaults.sorenessNotes);
+  const [appliedPresetSourceDate, setAppliedPresetSourceDate] = useState<string | undefined>(
+    !initialData ? initialDefaults.sourceDate : undefined,
   );
-  const [sorenessRegions, setSorenessRegions] = useState<string[]>(() =>
-    normalizeSorenessRegions(initialData?.sorenessRegions),
-  );
-  const [sorenessNotes, setSorenessNotes] = useState<string>(
-    initialData?.sorenessNotes || "",
-  );
+
+  const applyWellnessPreset = (entry: WellnessEntry | null) => {
+    const preset = buildWellnessFormDefaults(entry, { todayDate: date });
+    setData(preset.data);
+    setSleepStartTime(preset.sleepStartTime);
+    setWakeUpTime(preset.wakeUpTime);
+    setIsMatchDay(preset.isMatchDay);
+    setEmotionalReadiness(preset.emotionalReadiness);
+    setPsychologicalReadiness(preset.psychologicalReadiness);
+    setPsychologyNotes(preset.psychologyNotes);
+    setSorenessType(preset.sorenessType);
+    setSorenessRegions(preset.sorenessRegions);
+    setSorenessNotes(preset.sorenessNotes);
+    setAppliedPresetSourceDate(preset.sourceDate);
+  };
 
   const calculatedSleep = useMemo(() => {
     return calculateSleepHoursFromTimes(sleepStartTime, wakeUpTime);
@@ -15872,6 +15880,50 @@ const WellnessForm: FC<{
             {currentInsight.action}
           </p>
         </div>
+
+        {!initialData && lastWellness && (
+          <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-black text-[#39FF14] uppercase tracking-wider">
+                  {appliedPresetSourceDate
+                    ? `⚡ Padrão da última prontidão (${appliedPresetSourceDate.split("-").reverse().join("/")})`
+                    : "Campos zerados para preenchimento manual"}
+                </span>
+              </div>
+              <p className="text-[10px] text-slate-300 font-bold leading-snug">
+                {appliedPresetSourceDate
+                  ? "Horário de dormir, acordar e todas as métricas já foram preenchidos com o último registro. Ajuste só o que mudou."
+                  : "Toque em Aplicar última para preencher automaticamente com os dados anteriores."}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {appliedPresetSourceDate ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    applyWellnessPreset(null);
+                    toast.success("Campos zerados para preenchimento manual.");
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] font-black uppercase tracking-wider text-slate-200 cursor-pointer"
+                >
+                  Zerar tudo
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    applyWellnessPreset(lastWellness);
+                    toast.success("Última prontidão aplicada!");
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-[#39FF14] hover:bg-[#32e00f] text-slate-950 text-[10px] font-black uppercase tracking-wider cursor-pointer"
+                >
+                  Aplicar última
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         <div className="bg-slate-950 p-6 rounded-2xl border border-slate-800">
           <label className="text-[10px] font-black text-slate-500 uppercase block mb-3 px-1 tracking-widest">
@@ -16108,7 +16160,7 @@ const WellnessForm: FC<{
                 <div className="flex items-center gap-2">
                   <span
                     className={`text-xl font-black italic ${getButtonColor(
-                      data[m.key as keyof typeof data],
+                      Number(data[m.key as keyof typeof data] ?? 0),
                       m.inverse,
                       true,
                     )
@@ -16333,7 +16385,8 @@ const WellnessForm: FC<{
         </Button>
         <Button
           onClick={() => {
-            const rawSleep = typeof data.sleep === 'number' && !isNaN(data.sleep) ? data.sleep : safeParseFloat(data.sleep) || 8;
+            const parsedSleep = safeParseFloat(data.sleep);
+            const rawSleep = typeof data.sleep === 'number' && !isNaN(data.sleep) ? data.sleep : Number.isFinite(parsedSleep) ? parsedSleep : 8;
             const sleepHoursFormatted = data.sleepHoursFormatted || formatSleepHours(rawSleep);
             const hasPain = (Number(data.soreness) || 0) > 0;
             const cleanedNotes = sorenessNotes.trim();
