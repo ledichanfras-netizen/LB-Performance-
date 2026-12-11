@@ -246,6 +246,13 @@ function addMonthsMinusOneDayIso(iso: string, months: number): string {
   return dt.toISOString().slice(0, 10);
 }
 
+function endOfMonthIso(iso: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return '';
+  const [y, m] = iso.split('-').map(Number);
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+}
+
 function formatMoney(cents: number): string {
   return (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 }
@@ -322,7 +329,8 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
   const [formWeekdays, setFormWeekdays] = useState<number[]>([1, 3, 5]);
   const [formActiveFrom, setFormActiveFrom] = useState<string>(today);
   const [formEndsOn, setFormEndsOn] = useState<string>('');
-  const [formPlanPreset, setFormPlanPreset] = useState<'continuous' | 'monthly' | 'quarterly' | 'custom'>('continuous');
+  const [formPlanPreset, setFormPlanPreset] = useState<'continuous' | 'end_of_month' | 'monthly' | 'quarterly' | 'custom'>('continuous');
+  const createSubmitLockRef = useRef<boolean>(false);
   const [formSingleDate, setFormSingleDate] = useState<string>(today);
   const [formStartTime, setFormStartTime] = useState<string>('08:00');
   const [formDuration, setFormDuration] = useState<string>('60');
@@ -365,7 +373,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
   const [schedNote, setSchedNote] = useState<string>('');
   const [schedActiveFrom, setSchedActiveFrom] = useState<string>(today);
   const [schedEndsOn, setSchedEndsOn] = useState<string>('');
-  const [schedPlanPreset, setSchedPlanPreset] = useState<'continuous' | 'monthly' | 'quarterly' | 'custom'>('continuous');
+  const [schedPlanPreset, setSchedPlanPreset] = useState<'continuous' | 'end_of_month' | 'monthly' | 'quarterly' | 'custom'>('continuous');
 
   // Unlink / Pause Modal (Férias, Viagem ou Tempo Indeterminado)
   const [unlinkTarget, setUnlinkTarget] = useState<{
@@ -681,7 +689,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (readOnly) return;
+    if (readOnly || createSubmitLockRef.current) return;
 
     let athleteId: string | null = null;
     let studentName = '';
@@ -724,6 +732,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
     }
     const durationMinutes = Number(formDuration) || 60;
 
+    createSubmitLockRef.current = true;
     setBusyKey('create');
     try {
       let targetViewDate = formSingleDate;
@@ -798,6 +807,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
     } catch (err: any) {
       toast.error(err.message || 'Erro ao salvar na agenda.');
     } finally {
+      createSubmitLockRef.current = false;
       setBusyKey(null);
     }
   };
@@ -871,19 +881,33 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
     athleteId: string | null;
     studentName: string;
     seedSlot?: AgendaSlot;
+    seedSlots?: AgendaSlot[];
   }) => {
     if (readOnly) {
       toast.error('Modo supervisão somente leitura.');
       return;
     }
-    const matchingActive = allSlots.filter(
-      (s) =>
-        (!s.archivedOn || s.archivedOn > today) &&
-        (opts.athleteId
-          ? s.athleteId === opts.athleteId
-          : !s.athleteId && s.studentName.toLocaleLowerCase('pt-BR') === opts.studentName.toLocaleLowerCase('pt-BR'))
-    );
-    const sourceSlots = matchingActive.length > 0 ? matchingActive : opts.seedSlot ? [opts.seedSlot] : [];
+    const sourceSlots =
+      opts.seedSlots && opts.seedSlots.length > 0
+        ? opts.seedSlots
+        : (() => {
+            const matchingActive = allSlots.filter(
+              (s) =>
+                (!s.archivedOn || s.archivedOn > today) &&
+                (opts.athleteId
+                  ? s.athleteId === opts.athleteId
+                  : !s.athleteId && s.studentName.toLocaleLowerCase('pt-BR') === opts.studentName.toLocaleLowerCase('pt-BR'))
+            );
+            if (opts.seedSlot) {
+              const samePeriod = matchingActive.filter(
+                (s) =>
+                  s.activeFrom === opts.seedSlot!.activeFrom &&
+                  (s.archivedOn || null) === (opts.seedSlot!.archivedOn || null)
+              );
+              return samePeriod.length > 0 ? samePeriod : [opts.seedSlot];
+            }
+            return matchingActive;
+          })();
     const times: Record<number, string> = {};
     const slotIds: Record<number, string> = {};
     const wds: number[] = [];
@@ -1095,6 +1119,32 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
       loadSummary().catch(() => {});
     } catch (err: any) {
       toast.error(err.message || 'Erro ao reativar horário.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleDeleteSlotsGroup = async (slotsToDelete: AgendaSlot[], studentName: string) => {
+    if (readOnly || slotsToDelete.length === 0) return;
+    const lockId = `delete-slot-${slotsToDelete[0].id}`;
+    setBusyKey(lockId);
+    try {
+      let deletedAny = false;
+      let archivedAny = false;
+      for (const sl of slotsToDelete) {
+        const res = await apiFetch(`slots/${sl.id}`, { method: 'DELETE' });
+        if (res?.deleted) deletedAny = true;
+        if (res?.archived) archivedAny = true;
+      }
+      if (archivedAny && !deletedAny) {
+        toast.success(`Horários futuros de ${studentName} removidos (aulas já registradas foram mantidas).`);
+      } else {
+        toast.success(`Horário(s) de ${studentName} removido(s).`);
+      }
+      await loadRange();
+      loadSummary().catch(() => {});
+    } catch (err: any) {
+      toast.error(err.message || 'Erro ao remover horário fixo.');
     } finally {
       setBusyKey(null);
     }
@@ -2284,12 +2334,13 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                           <span className="text-xs font-bold uppercase tracking-wider opacity-80">
                             Período do plano / treino
                           </span>
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             {(
                               [
-                                { id: 'continuous', label: 'Contínuo' },
+                                { id: 'end_of_month', label: 'Fim do mês' },
                                 { id: 'monthly', label: 'Mensal' },
                                 { id: 'quarterly', label: 'Trimestral' },
+                                { id: 'continuous', label: 'Contínuo' },
                               ] as const
                             ).map((preset) => (
                               <button
@@ -2299,6 +2350,8 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                                   setFormPlanPreset(preset.id);
                                   if (preset.id === 'continuous') {
                                     setFormEndsOn('');
+                                  } else if (preset.id === 'end_of_month') {
+                                    setFormEndsOn(endOfMonthIso(formActiveFrom));
                                   } else if (preset.id === 'monthly') {
                                     setFormEndsOn(addMonthsMinusOneDayIso(formActiveFrom, 1));
                                   } else if (preset.id === 'quarterly') {
@@ -2318,13 +2371,15 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                         </div>
 
                         <div className="grid sm:grid-cols-2 gap-3">
-                          <label className="block space-y-1">
+                          <div className="block space-y-1">
                             <span className="text-xs font-bold opacity-80">Data de início</span>
                             <BrazilianDateInput
                               value={formActiveFrom}
                               onChange={(val) => {
                                 setFormActiveFrom(val);
-                                if (val && formPlanPreset === 'monthly') {
+                                if (val && formPlanPreset === 'end_of_month') {
+                                  setFormEndsOn(endOfMonthIso(val));
+                                } else if (val && formPlanPreset === 'monthly') {
                                   setFormEndsOn(addMonthsMinusOneDayIso(val, 1));
                                 } else if (val && formPlanPreset === 'quarterly') {
                                   setFormEndsOn(addMonthsMinusOneDayIso(val, 3));
@@ -2333,7 +2388,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                               className="lb-agenda-input w-full"
                               required
                             />
-                          </label>
+                          </div>
                           <div className="space-y-1">
                             <div className="flex items-center justify-between gap-2">
                               <span className="text-xs font-bold opacity-80">Data de término (opcional)</span>
@@ -2364,14 +2419,14 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
 
                         <p className="text-[11px] opacity-75">
                           {formEndsOn
-                            ? `As aulas serão geradas de ${formatBrDate(formActiveFrom)} até ${formatBrDate(formEndsOn)}.`
-                            : `As aulas começam em ${formatBrDate(formActiveFrom)} e se repetem toda semana sem data de término.`}
+                            ? `As aulas serão geradas somente de ${formatBrDate(formActiveFrom)} até ${formatBrDate(formEndsOn)}.`
+                            : `Atenção: sem data de término, as aulas começam em ${formatBrDate(formActiveFrom)} e se repetem toda semana nos próximos meses.`}
                         </p>
                       </div>
                     </div>
                   ) : (
                     <div className="grid sm:grid-cols-2 gap-3">
-                      <label className="block space-y-1">
+                      <div className="block space-y-1">
                         <span className="text-xs font-bold uppercase tracking-wider opacity-80">Data da aula</span>
                         <BrazilianDateInput
                           value={formSingleDate}
@@ -2379,7 +2434,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                           className="lb-agenda-input w-full"
                           required
                         />
-                      </label>
+                      </div>
                       <label className="block space-y-1">
                         <span className="text-xs font-bold uppercase tracking-wider opacity-80">Status inicial</span>
                         <select
@@ -2558,7 +2613,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                   )}
 
                   <div className="space-y-1">
-                    <label className="block space-y-1">
+                    <div className="block space-y-1">
                       <span className="text-xs font-bold uppercase tracking-wider opacity-80">Data da aula</span>
                       <BrazilianDateInput
                         value={editSessionDate}
@@ -2567,7 +2622,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                         className="lb-agenda-input w-full"
                         required
                       />
-                    </label>
+                    </div>
                     {editingEvent.isRecurring &&
                       editSessionDate &&
                       editSessionDate !== editingEvent.sessionDate && (
@@ -2771,18 +2826,19 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                     (s) => Boolean(s.archivedOn && s.archivedOn <= today) || Boolean(s.pausedFrom && s.pausedUntil && s.pausedUntil >= today)
                   );
 
-                  // Group active slots by student so coach can edit all days/hours of a student in 1 click
+                  // Group active slots by student + period window so separate plans or duplicates are clearly visible
                   const groupedMap = new Map<
                     string,
-                    { athleteId: string | null; studentName: string; slots: AgendaSlot[] }
+                    { groupKey: string; athleteId: string | null; studentName: string; slots: AgendaSlot[] }
                   >();
                   const monOrder = (w: number) => (w === 0 ? 7 : w);
                   for (const s of activeSlots) {
-                    const key = s.athleteId ? `ath:${s.athleteId}` : `name:${s.studentName.toLocaleLowerCase('pt-BR')}`;
-                    let entry = groupedMap.get(key);
+                    const studentKey = s.athleteId ? `ath:${s.athleteId}` : `name:${s.studentName.toLocaleLowerCase('pt-BR')}`;
+                    const periodKey = `${studentKey}::${s.activeFrom}::${s.archivedOn || ''}`;
+                    let entry = groupedMap.get(periodKey);
                     if (!entry) {
-                      entry = { athleteId: s.athleteId, studentName: s.studentName, slots: [] };
-                      groupedMap.set(key, entry);
+                      entry = { groupKey: periodKey, athleteId: s.athleteId, studentName: s.studentName, slots: [] };
+                      groupedMap.set(periodKey, entry);
                     }
                     entry.slots.push(s);
                   }
@@ -2791,13 +2847,13 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                       ...g,
                       slots: [...g.slots].sort((a, b) => monOrder(a.weekday) - monOrder(b.weekday) || a.startTime.localeCompare(b.startTime)),
                     }))
-                    .sort((a, b) => a.studentName.localeCompare(b.studentName, 'pt-BR'));
+                    .sort((a, b) => a.studentName.localeCompare(b.studentName, 'pt-BR') || a.slots[0].activeFrom.localeCompare(b.slots[0].activeFrom));
 
                   return (
                     <>
                       <div className="space-y-2.5">
                         <h4 className="text-xs font-bold uppercase tracking-wider opacity-75">
-                          Alunos Ativos ({groupedStudents.length})
+                          Horários / Planos Ativos ({groupedStudents.length})
                         </h4>
                         {groupedStudents.length === 0 ? (
                           <p className="text-sm opacity-75 py-4 text-center">
@@ -2819,13 +2875,27 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                               .map((sl) => `${shortDayMap[sl.weekday]} ${sl.startTime}`)
                               .join(' · ');
                             const endIso = primary.endsOn || (primary.archivedOn ? addDaysIso(primary.archivedOn, -1) : null);
+                            const seenDayTime = new Set<string>();
+                            const duplicateSlots = g.slots.filter((sl) => {
+                              const dtKey = `${sl.weekday}:${sl.startTime}`;
+                              if (seenDayTime.has(dtKey)) return true;
+                              seenDayTime.add(dtKey);
+                              return false;
+                            });
                             return (
                               <div
-                                key={g.athleteId ? `ath:${g.athleteId}` : `name:${g.studentName}`}
+                                key={g.groupKey}
                                 className="lb-agenda-slot-row flex-wrap"
                               >
                                 <div className="min-w-0 flex-1">
-                                  <p className="font-bold text-sm">{g.studentName}</p>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <p className="font-bold text-sm">{g.studentName}</p>
+                                    {duplicateSlots.length > 0 && (
+                                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40">
+                                        {duplicateSlots.length} duplicado(s)
+                                      </span>
+                                    )}
+                                  </div>
                                   <p className="text-xs font-semibold text-emerald-400 mt-0.5 tabular-nums">
                                     {scheduleSummary}
                                   </p>
@@ -2833,15 +2903,24 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                                     <span className="tabular-nums font-bold">{formatMoney(primary.priceCents)}</span>/aula · {primary.durationMinutes}m
                                     {primary.note ? ` · ${primary.note}` : ''}
                                   </p>
-                                  {(endIso || primary.activeFrom > today) && (
-                                    <p className="text-[11px] font-semibold text-amber-400 mt-0.5 tabular-nums">
-                                      Período: {formatBrDate(primary.activeFrom)}
-                                      {endIso ? ` até ${formatBrDate(endIso)}` : ' em diante'}
-                                    </p>
-                                  )}
+                                  <p className="text-[11px] font-semibold text-amber-400 mt-0.5 tabular-nums">
+                                    Período: {formatBrDate(primary.activeFrom)}
+                                    {endIso ? ` até ${formatBrDate(endIso)}` : ' em diante (Contínuo)'}
+                                  </p>
                                 </div>
                                 {!readOnly && (
                                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                    {duplicateSlots.length > 0 && (
+                                      <button
+                                        type="button"
+                                        disabled={busyKey === `delete-slot-${duplicateSlots[0].id}`}
+                                        onClick={() => handleDeleteSlotsGroup(duplicateSlots, g.studentName)}
+                                        className="text-xs font-bold text-rose-400 hover:text-rose-300 px-3 py-1.5 rounded-lg border border-rose-500/35 hover:bg-rose-500/10 flex items-center gap-1.5"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                        Limpar duplicados
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       onClick={() =>
@@ -2849,12 +2928,13 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                                           athleteId: g.athleteId,
                                           studentName: g.studentName,
                                           seedSlot: primary,
+                                          seedSlots: g.slots,
                                         })
                                       }
                                       className="text-xs font-bold text-emerald-400 hover:text-emerald-300 px-3 py-1.5 rounded-lg border border-emerald-500/35 hover:bg-emerald-500/10 flex items-center gap-1.5"
                                     >
                                       <Edit3 className="w-3.5 h-3.5" />
-                                      Editar dias/horas
+                                      Editar dias/datas
                                     </button>
                                     <button
                                       type="button"
@@ -2873,6 +2953,16 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                                       <Pause className="w-3.5 h-3.5" />
                                       Pausar / Desvincular
                                     </button>
+                                    <button
+                                      type="button"
+                                      disabled={busyKey === `delete-slot-${g.slots[0].id}`}
+                                      onClick={() => handleDeleteSlotsGroup(g.slots, g.studentName)}
+                                      className="text-xs font-bold text-rose-400 hover:text-rose-300 px-2.5 py-1.5 rounded-lg border border-rose-500/35 hover:bg-rose-500/10 flex items-center gap-1"
+                                      title="Remover este horário / plano"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                      Excluir
+                                    </button>
                                   </div>
                                 )}
                               </div>
@@ -2884,10 +2974,11 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                       {pausedOrUnlinked.length > 0 && (
                         <div className="space-y-2.5 pt-3 border-t lb-agenda-divider">
                           <h4 className="text-xs font-bold uppercase tracking-wider opacity-75">
-                            Pausados / Desvinculados ({pausedOrUnlinked.length})
+                            Encerrados / Pausados / Desvinculados ({pausedOrUnlinked.length})
                           </h4>
                           {pausedOrUnlinked.map((s) => {
                             const isTempPaused = Boolean(!s.archivedOn && s.pausedFrom && s.pausedUntil);
+                            const endedDate = s.endsOn || (s.archivedOn ? addDaysIso(s.archivedOn, -1) : null);
                             return (
                               <div key={s.id} className="lb-agenda-slot-row flex-wrap opacity-90">
                                 <div className="min-w-0 flex-1">
@@ -2905,22 +2996,49 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                                       </span>
                                     ) : (
                                       <span className="text-rose-400 font-bold">
-                                        Desvinculado por tempo indeterminado (desde {formatBrDate(s.archivedOn!)})
-                                        {s.pauseReason ? ` · ${s.pauseReason}` : ''}
+                                        {s.pauseReason
+                                          ? `Desvinculado (desde ${formatBrDate(s.archivedOn!)}) · ${s.pauseReason}`
+                                          : `Período encerrado: ${formatBrDate(s.activeFrom)} até ${formatBrDate(endedDate || s.archivedOn!)}`}
                                       </span>
                                     )}
                                   </p>
                                 </div>
                                 {!readOnly && (
-                                  <button
-                                    type="button"
-                                    disabled={busyKey === `reactivate-${s.id}`}
-                                    onClick={() => handleReactivateSlot(s)}
-                                    className="text-xs font-bold text-emerald-400 hover:text-emerald-300 px-3 py-1.5 rounded-lg border border-emerald-500/35 hover:bg-emerald-500/10 flex items-center gap-1.5 shrink-0"
-                                  >
-                                    <Play className="w-3.5 h-3.5" />
-                                    {busyKey === `reactivate-${s.id}` ? 'Reativando…' : 'Reativar'}
-                                  </button>
+                                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        openEditStudentSchedule({
+                                          athleteId: s.athleteId,
+                                          studentName: s.studentName,
+                                          seedSlot: s,
+                                          seedSlots: [s],
+                                        })
+                                      }
+                                      className="text-xs font-bold text-emerald-400 hover:text-emerald-300 px-3 py-1.5 rounded-lg border border-emerald-500/35 hover:bg-emerald-500/10 flex items-center gap-1.5"
+                                    >
+                                      <Edit3 className="w-3.5 h-3.5" />
+                                      Editar datas
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busyKey === `reactivate-${s.id}`}
+                                      onClick={() => handleReactivateSlot(s)}
+                                      className="text-xs font-bold text-emerald-400 hover:text-emerald-300 px-3 py-1.5 rounded-lg border border-emerald-500/35 hover:bg-emerald-500/10 flex items-center gap-1.5"
+                                    >
+                                      <Play className="w-3.5 h-3.5" />
+                                      {busyKey === `reactivate-${s.id}` ? 'Reativando…' : 'Reativar'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busyKey === `delete-slot-${s.id}`}
+                                      onClick={() => handleDeleteSlotsGroup([s], s.studentName)}
+                                      className="text-xs font-bold text-rose-400 hover:text-rose-300 px-2.5 py-1.5 rounded-lg border border-rose-500/35 hover:bg-rose-500/10 flex items-center gap-1"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                      Excluir
+                                    </button>
+                                  </div>
                                 )}
                               </div>
                             );
@@ -3036,12 +3154,13 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                       <span className="text-xs font-bold uppercase tracking-wider opacity-80">
                         Período do plano / treino
                       </span>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         {(
                           [
-                            { id: 'continuous', label: 'Contínuo' },
+                            { id: 'end_of_month', label: 'Fim do mês' },
                             { id: 'monthly', label: 'Mensal' },
                             { id: 'quarterly', label: 'Trimestral' },
+                            { id: 'continuous', label: 'Contínuo' },
                           ] as const
                         ).map((preset) => (
                           <button
@@ -3051,6 +3170,8 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                               setSchedPlanPreset(preset.id);
                               if (preset.id === 'continuous') {
                                 setSchedEndsOn('');
+                              } else if (preset.id === 'end_of_month') {
+                                setSchedEndsOn(endOfMonthIso(schedActiveFrom));
                               } else if (preset.id === 'monthly') {
                                 setSchedEndsOn(addMonthsMinusOneDayIso(schedActiveFrom, 1));
                               } else if (preset.id === 'quarterly') {
@@ -3070,13 +3191,15 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                     </div>
 
                     <div className="grid sm:grid-cols-2 gap-3">
-                      <label className="block space-y-1">
+                      <div className="block space-y-1">
                         <span className="text-xs font-bold opacity-80">Data de início</span>
                         <BrazilianDateInput
                           value={schedActiveFrom}
                           onChange={(val) => {
                             setSchedActiveFrom(val);
-                            if (val && schedPlanPreset === 'monthly') {
+                            if (val && schedPlanPreset === 'end_of_month') {
+                              setSchedEndsOn(endOfMonthIso(val));
+                            } else if (val && schedPlanPreset === 'monthly') {
                               setSchedEndsOn(addMonthsMinusOneDayIso(val, 1));
                             } else if (val && schedPlanPreset === 'quarterly') {
                               setSchedEndsOn(addMonthsMinusOneDayIso(val, 3));
@@ -3085,7 +3208,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                           className="lb-agenda-input w-full"
                           required
                         />
-                      </label>
+                      </div>
                       <div className="space-y-1">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-bold opacity-80">Data de término (opcional)</span>
@@ -3113,6 +3236,12 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                         />
                       </div>
                     </div>
+
+                    <p className="text-[11px] opacity-75">
+                      {schedEndsOn
+                        ? `As aulas serão geradas somente de ${formatBrDate(schedActiveFrom)} até ${formatBrDate(schedEndsOn)}.`
+                        : `Sem data de término: as aulas a partir de ${formatBrDate(schedActiveFrom)} se repetem toda semana.`}
+                    </p>
                   </div>
 
                   {/* Shared time + duration + price */}
@@ -3392,7 +3521,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                   {unlinkMode === 'temporary' ? (
                     <div className="space-y-3">
                       <div className="grid grid-cols-2 gap-3">
-                        <label className="block space-y-1">
+                        <div className="block space-y-1">
                           <span className="text-xs font-bold uppercase tracking-wider opacity-80">Início da pausa</span>
                           <BrazilianDateInput
                             value={unlinkPausedFrom}
@@ -3400,8 +3529,8 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                             className="lb-agenda-input w-full"
                             required
                           />
-                        </label>
-                        <label className="block space-y-1">
+                        </div>
+                        <div className="block space-y-1">
                           <span className="text-xs font-bold uppercase tracking-wider opacity-80">Último dia (antes do retorno)</span>
                           <BrazilianDateInput
                             value={unlinkPausedUntil}
@@ -3409,7 +3538,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                             className="lb-agenda-input w-full"
                             required
                           />
-                        </label>
+                        </div>
                       </div>
 
                       <div className="space-y-1.5">
@@ -3446,7 +3575,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                     </div>
                   ) : (
                     <div className="space-y-3">
-                      <label className="block space-y-1">
+                      <div className="block space-y-1">
                         <span className="text-xs font-bold uppercase tracking-wider opacity-80">Desvincular a partir de</span>
                         <BrazilianDateInput
                           value={unlinkEffectiveFrom}
@@ -3454,7 +3583,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                           className="lb-agenda-input w-full"
                           required
                         />
-                      </label>
+                      </div>
 
                       <label className="block space-y-1">
                         <span className="text-xs font-bold uppercase tracking-wider opacity-80">Motivo (opcional)</span>
@@ -3694,7 +3823,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                       </label>
                     </div>
 
-                    <label className="block space-y-1">
+                    <div className="block space-y-1">
                       <span className="text-xs font-bold uppercase tracking-wider opacity-80">Data do recebimento</span>
                       <BrazilianDateInput
                         value={closingPaidOn}
@@ -3702,7 +3831,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                         className="lb-agenda-input w-full"
                         required
                       />
-                    </label>
+                    </div>
 
                     <label className="block space-y-1">
                       <span className="text-xs font-bold uppercase tracking-wider opacity-80">Observação</span>

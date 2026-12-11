@@ -839,6 +839,167 @@ test('agenda financial-feed exposes closings, unclosed sessions, void updates, a
   }
 });
 
+test('agenda blocks duplicate classes, enforces start/end bounds across months, and deduplicates legacy twins', async () => {
+  const fx = await createAgendaFixture();
+  try {
+    // 1. Invalid date range (endsOn < activeFrom) is rejected
+    const badDates = await fx.reqJson('/slots', 'POST', {
+      studentName: 'Silvia',
+      weekdays: [1, 3],
+      startTime: '09:00',
+      durationMinutes: 60,
+      priceCents: 10000,
+      activeFrom: '2026-11-30',
+      endsOn: '2026-11-01',
+    });
+    assert.equal(badDates.status, 400);
+
+    // 2. Create bounded November plan for Silvia (Mon=1, Wed=3, Nov 1 .. Nov 30)
+    const novPlan = await fx.reqJson('/slots', 'POST', {
+      studentName: 'Silvia',
+      weekdays: [1, 3],
+      startTime: '09:00',
+      durationMinutes: 60,
+      priceCents: 10000,
+      activeFrom: '2026-11-01',
+      endsOn: '2026-11-30',
+    });
+    assert.equal(novPlan.status, 201);
+    assert.equal(novPlan.json.slots.length, 2);
+
+    // November has Silvia; December has zero Silvia occurrences
+    const novEndWeek = await fx.reqJson('/range?start=2026-11-23&end=2026-12-06');
+    const silviaNovDates = novEndWeek.json.events
+      .filter((e: any) => e.studentName === 'Silvia')
+      .map((e: any) => e.sessionDate);
+    assert.deepEqual(silviaNovDates, ['2026-11-23', '2026-11-25', '2026-11-30']);
+
+    // 3. Duplicate overlapping recurring slot (same student case-insensitive, overlapping date & time) -> 409
+    const dupContinuous = await fx.reqJson('/slots', 'POST', {
+      studentName: 'silvia',
+      weekdays: [1],
+      startTime: '09:30', // overlaps 09:00..10:00
+      durationMinutes: 60,
+      priceCents: 10000,
+      activeFrom: '2026-11-15',
+    });
+    assert.equal(dupContinuous.status, 409);
+
+    // 4. Adjacent non-overlapping period (December only) -> 201 allowed
+    const decPlan = await fx.reqJson('/slots', 'POST', {
+      studentName: 'Silvia',
+      weekdays: [1],
+      startTime: '09:00',
+      durationMinutes: 60,
+      priceCents: 10000,
+      activeFrom: '2026-12-01',
+      endsOn: '2026-12-31',
+    });
+    assert.equal(decPlan.status, 201);
+
+    // 5. Same dates & weekday at non-overlapping time (18:00) -> 201 allowed
+    const eveningPlan = await fx.reqJson('/slots', 'POST', {
+      studentName: 'Silvia',
+      weekdays: [1],
+      startTime: '18:00',
+      durationMinutes: 60,
+      priceCents: 10000,
+      activeFrom: '2026-11-01',
+      endsOn: '2026-11-30',
+    });
+    assert.equal(eveningPlan.status, 201);
+
+    // 6. Updating December plan via PUT /student-schedule to overlap November plan -> 409
+    const conflictUpdate = await fx.reqJson('/student-schedule', 'PUT', {
+      athleteId: null,
+      studentName: 'Silvia',
+      items: [{ slotId: decPlan.json.slots[0].id, weekday: 1, startTime: '09:00' }],
+      durationMinutes: 60,
+      priceCents: 10000,
+      activeFrom: '2026-11-20',
+      endsOn: '2026-12-31',
+    });
+    assert.equal(conflictUpdate.status, 409);
+
+    // 7. One-off session colliding with active recurring slot on 2026-11-23 09:00 -> 409
+    const dupOneOffOnSlot = await fx.reqJson('/sessions', 'POST', {
+      studentName: 'Silvia',
+      sessionDate: '2026-11-23',
+      startTime: '09:00',
+      durationMinutes: 60,
+      priceCents: 10000,
+    });
+    assert.equal(dupOneOffOnSlot.status, 409);
+
+    // 8. One-off session on free date (2026-11-24 11:00) -> 201, duplicate on same slot -> 409
+    const freeOneOff = await fx.reqJson('/sessions', 'POST', {
+      studentName: 'Silvia',
+      sessionDate: '2026-11-24',
+      startTime: '11:00',
+      durationMinutes: 60,
+      priceCents: 10000,
+    });
+    assert.equal(freeOneOff.status, 201);
+
+    const dupOneOff = await fx.reqJson('/sessions', 'POST', {
+      studentName: 'Silvia',
+      sessionDate: '2026-11-24',
+      startTime: '11:30',
+      durationMinutes: 45,
+      priceCents: 10000,
+    });
+    assert.equal(dupOneOff.status, 409);
+
+    // 9. Rescheduling freeOneOff onto occupied 2026-11-23 09:00 -> 409
+    const badMove = await fx.reqJson('/mark', 'POST', {
+      sessionId: freeOneOff.json.session.id,
+      sessionDate: '2026-11-24',
+      newSessionDate: '2026-11-23',
+      startTime: '09:00',
+      status: 'scheduled',
+    });
+    assert.equal(badMove.status, 409);
+
+    // 10. DELETE /slots/:id hard-deletes unrecorded slot, and archives safely when slot has recorded history
+    const delUnrecorded = await fx.reqJson(`/slots/${eveningPlan.json.slots[0].id}`, 'DELETE');
+    assert.equal(delUnrecorded.status, 200);
+    assert.equal(delUnrecorded.json.deleted, true);
+    assert.equal(delUnrecorded.json.archived, false);
+
+    const markDec = await fx.reqJson('/mark', 'POST', {
+      slotId: decPlan.json.slots[0].id,
+      sessionDate: '2026-12-07',
+      status: 'completed',
+    });
+    assert.equal(markDec.status, 200);
+
+    const delRecorded = await fx.reqJson(`/slots/${decPlan.json.slots[0].id}`, 'DELETE');
+    assert.equal(delRecorded.status, 200);
+    assert.equal(delRecorded.json.deleted, false);
+    assert.equal(delRecorded.json.archived, true);
+
+    // 11. Legacy duplicate slots inserted directly in DB get deduplicated cleanly in range view while recorded session remains
+    await fx.db.query(
+      `INSERT INTO lb_agenda.slots(id, organization_id, athlete_id, student_name, weekday, start_time, duration_minutes, price_cents, color, note, active_from, archived_on, created_by)
+       VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', $1, NULL, 'Silvia', 1, '09:00', 60, 10000, 'emerald', '', '2026-11-01'::date, NULL, 'coach-a')`,
+      [fx.orgA]
+    );
+    const dedupCheck = await fx.reqJson('/range?start=2026-11-23&end=2026-11-29');
+    const silviaMonMorning = dedupCheck.json.events.filter(
+      (e: any) => e.studentName === 'Silvia' && e.sessionDate === '2026-11-23' && e.startTime === '09:00'
+    );
+    assert.equal(silviaMonMorning.length, 1);
+
+    const decRecordedCheck = await fx.reqJson('/range?start=2026-12-07&end=2026-12-13');
+    const recordedOn7 = decRecordedCheck.json.events.filter(
+      (e: any) => e.studentName === 'Silvia' && e.sessionDate === '2026-12-07' && e.status === 'completed'
+    );
+    assert.equal(recordedOn7.length, 1);
+  } finally {
+    await fx.close();
+  }
+});
+
 
 
 

@@ -156,6 +156,44 @@ export function makeStudentKey(athleteId?: string | null, studentName?: string):
   return `name:${String(studentName || '').trim().toLocaleLowerCase('pt-BR')}`;
 }
 
+const WEEKDAY_NAMES_PT = ['Domingo', 'Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira', 'Sábado'];
+
+function formatBrIso(iso: string): string {
+  const [y, m, d] = iso.slice(0, 10).split('-');
+  return `${d}/${m}/${y}`;
+}
+
+function timeToMinutes(hhmm: string): number {
+  const [hh, mm] = String(hhmm || '00:00').split(':').map(Number);
+  return (Number.isFinite(hh) ? hh : 0) * 60 + (Number.isFinite(mm) ? mm : 0);
+}
+
+function timesOverlap(startA: string, durA: number, startB: string, durB: number): boolean {
+  const a0 = timeToMinutes(startA);
+  const a1 = a0 + Math.max(15, Number(durA) || 60);
+  const b0 = timeToMinutes(startB);
+  const b1 = b0 + Math.max(15, Number(durB) || 60);
+  return a0 < b1 && b0 < a1;
+}
+
+function rangesOverlap(startA: string, endExclA: string | null, startB: string, endExclB: string | null): boolean {
+  return (endExclA === null || startB < endExclA) && (endExclB === null || startA < endExclB);
+}
+
+function sameStudentIdentity(
+  athleteIdA: string | null | undefined,
+  nameA: string,
+  athleteIdB: string | null | undefined,
+  nameB: string
+): boolean {
+  const aId = athleteIdA ? String(athleteIdA).trim() : '';
+  const bId = athleteIdB ? String(athleteIdB).trim() : '';
+  if (aId && bId) return aId === bId;
+  const normA = String(nameA || '').trim().toLocaleLowerCase('pt-BR');
+  const normB = String(nameB || '').trim().toLocaleLowerCase('pt-BR');
+  return Boolean(normA && normB && normA === normB);
+}
+
 function resolveScope(req: any) {
   const organizationId = req.account?.organization_id || req.user?.organizationId;
   const role = req.account?.role || req.user?.role;
@@ -320,13 +358,41 @@ function materializeRange(
     }
   }
 
-  events.sort((a, b) => {
+  // Deduplicate unrecorded scheduled twins (e.g., from legacy duplicate slots or slot+oneOff on exact same student/date/time)
+  // while preserving every recorded/completed/missed/closed session.
+  const deduped: typeof events = [];
+  const recordedFirst = [...events].sort((a, b) => {
+    const score = (ev: typeof a) =>
+      (ev.status === 'completed' || ev.status === 'missed' || ev.closingId ? 4 : 0) +
+      (ev.id ? 2 : 0) +
+      (!ev.isRecurring ? 1 : 0);
+    return score(b) - score(a);
+  });
+
+  for (const ev of recordedFirst) {
+    const isRecorded = ev.status === 'completed' || ev.status === 'missed' || Boolean(ev.closingId);
+    if (isRecorded) {
+      deduped.push(ev);
+      continue;
+    }
+    const hasExistingSameSlotTime = deduped.some(
+      (kept) =>
+        kept.sessionDate === ev.sessionDate &&
+        sameStudentIdentity(kept.athleteId, kept.studentName, ev.athleteId, ev.studentName) &&
+        timesOverlap(kept.startTime, kept.durationMinutes, ev.startTime, ev.durationMinutes)
+    );
+    if (!hasExistingSameSlotTime) {
+      deduped.push(ev);
+    }
+  }
+
+  deduped.sort((a, b) => {
     if (a.sessionDate !== b.sessionDate) return a.sessionDate.localeCompare(b.sessionDate);
     if (a.startTime !== b.startTime) return a.startTime.localeCompare(b.startTime);
     return a.studentName.localeCompare(b.studentName, 'pt-BR');
   });
 
-  return events;
+  return deduped;
 }
 
 export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
@@ -498,6 +564,33 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
           return res.status(403).json({ error: 'Aluno não pertence à sua organização.' });
         }
       }
+      const existingSlotsRes = await client.query(
+        `SELECT * FROM lb_agenda.slots
+         WHERE organization_id = $1
+           AND weekday = ANY($2::smallint[])
+           AND (($3::text IS NOT NULL AND athlete_id = $3) OR lower(trim(student_name)) = lower($4))
+         FOR UPDATE`,
+        [scope.organizationId, cleanWeekdays, cleanAthleteId, cleanName]
+      );
+
+      for (const wd of cleanWeekdays) {
+        const conflict = existingSlotsRes.rows.map(normalizeSlotRow).find((ex) => {
+          if (ex.weekday !== wd) return false;
+          if (!sameStudentIdentity(ex.athleteId, ex.studentName, cleanAthleteId, cleanName)) return false;
+          if (!rangesOverlap(ex.activeFrom, ex.archivedOn, startFrom, archivedOnDate)) return false;
+          return timesOverlap(ex.startTime, ex.durationMinutes, startTime, dur);
+        });
+        if (conflict) {
+          await client.query('ROLLBACK');
+          const periodDesc = conflict.endsOn
+            ? `${formatBrIso(conflict.activeFrom)} até ${formatBrIso(conflict.endsOn)}`
+            : `a partir de ${formatBrIso(conflict.activeFrom)} sem término`;
+          return res.status(409).json({
+            error: `Já existe horário fixo para ${cleanName} na ${WEEKDAY_NAMES_PT[wd]} às ${conflict.startTime} (${periodDesc}). Edite o horário existente em vez de duplicar.`,
+          });
+        }
+      }
+
       const created: any[] = [];
       for (const wd of cleanWeekdays) {
         const id = randomUUID();
@@ -707,6 +800,40 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
         }
       }
 
+      // Check for overlaps with any other slots of the same student outside the matched set (e.g. separate bounded periods)
+      const allStudentSlotsRes = await client.query(
+        `SELECT * FROM lb_agenda.slots
+         WHERE organization_id = $1
+           AND (($2::text IS NOT NULL AND athlete_id = $2) OR lower(trim(student_name)) = lower($3))`,
+        [scope.organizationId, cleanAthleteId, cleanName]
+      );
+      const managedIds = new Set(existingRows.map((r: any) => r.id));
+      const externalSlots = allStudentSlotsRes.rows.filter((r: any) => !managedIds.has(r.id)).map(normalizeSlotRow);
+      for (const item of parsedItems) {
+        const matchedEntry = matchedPairs.find((p) => p.item === item)?.existing;
+        const itemStart = explicitStart || (matchedEntry
+          ? (typeof matchedEntry.active_from === 'string'
+              ? (matchedEntry.active_from.slice(0, 10) < applyFrom ? matchedEntry.active_from.slice(0, 10) : applyFrom)
+              : applyFrom)
+          : applyFrom);
+        const itemArchivedOn = archivedOnUpdate !== undefined ? archivedOnUpdate : (matchedEntry?.archived_on ? String(matchedEntry.archived_on).slice(0, 10) : null);
+        const conflict = externalSlots.find((ex) => {
+          if (ex.weekday !== item.weekday) return false;
+          if (!sameStudentIdentity(ex.athleteId, ex.studentName, cleanAthleteId, cleanName)) return false;
+          if (!rangesOverlap(ex.activeFrom, ex.archivedOn, itemStart, itemArchivedOn)) return false;
+          return timesOverlap(ex.startTime, ex.durationMinutes, item.startTime, dur);
+        });
+        if (conflict) {
+          await client.query('ROLLBACK');
+          const periodDesc = conflict.endsOn
+            ? `${formatBrIso(conflict.activeFrom)} até ${formatBrIso(conflict.endsOn)}`
+            : `a partir de ${formatBrIso(conflict.activeFrom)} sem término`;
+          return res.status(409).json({
+            error: `Conflito de horário para ${cleanName} na ${WEEKDAY_NAMES_PT[item.weekday]} às ${conflict.startTime} com o período existente (${periodDesc}).`,
+          });
+        }
+      }
+
       const unmatchedExisting = existingRows.filter((r: any) => !usedExistingIds.has(r.id));
       const resultingSlots: any[] = [];
       let deletedCount = 0;
@@ -789,9 +916,13 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
         await client.query(
           `DELETE FROM lb_agenda.sessions
            WHERE organization_id = $1 AND slot_id = $2
-             AND (session_date >= $3::date OR ($4::date IS NOT NULL AND session_date >= $4::date))
+             AND (
+               session_date < $3::date
+               OR session_date >= $4::date
+               OR ($5::date IS NOT NULL AND session_date >= $5::date)
+             )
              AND status = 'scheduled' AND closing_id IS NULL`,
-          [scope.organizationId, existing.id, applyFrom, nextArchivedOn]
+          [scope.organizationId, existing.id, nextActiveFrom, applyFrom, nextArchivedOn]
         );
         resultingSlots.push(normalizeSlotRow(up.rows[0]));
       }
@@ -840,6 +971,72 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
     } catch (err: any) {
       console.error('[Agenda] archive slot:', err?.message || err);
       res.status(503).json({ error: 'Não foi possível encerrar a recorrência.' });
+    }
+  });
+
+  // DELETE /api/agenda/slots/:id — delete an unrecorded/duplicate recurring slot (or archive safely if it has history)
+  router.delete('/slots/:id', async (req: any, res) => {
+    const scope = resolveScope(req);
+    if (!scope || scope.supervision) return res.status(403).json({ error: 'Sem permissão para alterar a agenda.' });
+    if (!VALID_UUID_RE.test(req.params.id)) return res.status(400).json({ error: 'Horário inválido.' });
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const cur = await client.query(
+        `SELECT * FROM lb_agenda.slots WHERE id = $1 AND organization_id = $2 FOR UPDATE`,
+        [req.params.id, scope.organizationId]
+      );
+      if (!cur.rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Horário não encontrado.' });
+      }
+      const hasHistoryRes = await client.query(
+        `SELECT EXISTS(
+           SELECT 1 FROM lb_agenda.sessions
+           WHERE organization_id = $1 AND slot_id = $2
+             AND (status IN ('completed', 'missed') OR closing_id IS NOT NULL)
+         ) AS has_history`,
+        [scope.organizationId, req.params.id]
+      );
+      const hasHistory = Boolean(hasHistoryRes.rows[0]?.has_history);
+
+      if (!hasHistory) {
+        await client.query(
+          `DELETE FROM lb_agenda.sessions WHERE organization_id = $1 AND slot_id = $2 AND closing_id IS NULL`,
+          [scope.organizationId, req.params.id]
+        );
+        await client.query(
+          `DELETE FROM lb_agenda.slots WHERE id = $1 AND organization_id = $2`,
+          [req.params.id, scope.organizationId]
+        );
+        await client.query('COMMIT');
+        return res.json({ deleted: true, archived: false });
+      }
+
+      const today = todaySaoPaulo();
+      await client.query(
+        `DELETE FROM lb_agenda.sessions
+         WHERE organization_id = $1 AND slot_id = $2
+           AND session_date >= $3::date
+           AND status IN ('scheduled', 'cancelled') AND closing_id IS NULL`,
+        [scope.organizationId, req.params.id, today]
+      );
+      const upd = await client.query(
+        `UPDATE lb_agenda.slots
+         SET archived_on = $3::date, paused_from = NULL, paused_until = NULL, pause_reason = COALESCE(NULLIF(pause_reason, ''), 'Removido da grade ativa')
+         WHERE id = $1 AND organization_id = $2
+         RETURNING *`,
+        [req.params.id, scope.organizationId, today]
+      );
+      await client.query('COMMIT');
+      return res.json({ deleted: false, archived: true, slot: normalizeSlotRow(upd.rows[0]) });
+    } catch (err: any) {
+      await client.query('ROLLBACK').catch(() => {});
+      console.error('[Agenda] delete slot:', err?.message || err);
+      return res.status(503).json({ error: 'Não foi possível remover o horário fixo.' });
+    } finally {
+      client.release();
     }
   });
 
@@ -984,24 +1181,80 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
     const cleanNote = typeof note === 'string' ? note.trim().slice(0, 500) : '';
     const cleanAthleteId = typeof athleteId === 'string' && athleteId.trim() ? athleteId.trim() : null;
 
+    const client = await pool.connect();
     try {
+      await client.query('BEGIN');
       if (cleanAthleteId) {
-        const own = await pool.query(
+        const own = await client.query(
           `SELECT 1 FROM lb_accounts.athlete_scopes WHERE organization_id = $1 AND athlete_id = $2`,
           [scope.organizationId, cleanAthleteId]
         );
-        if (!own.rows.length) return res.status(403).json({ error: 'Aluno não pertence à sua organização.' });
+        if (!own.rows.length) {
+          await client.query('ROLLBACK');
+          return res.status(403).json({ error: 'Aluno não pertence à sua organização.' });
+        }
       }
+
+      // Prevent duplicate class for the same student on the same date & overlapping time
+      const wd = weekdayFromIso(sessionDate);
+      const [daySessionsRes, daySlotsRes] = await Promise.all([
+        client.query(
+          `SELECT * FROM lb_agenda.sessions
+           WHERE organization_id = $1 AND session_date = $2::date`,
+          [scope.organizationId, sessionDate]
+        ),
+        client.query(
+          `SELECT * FROM lb_agenda.slots
+           WHERE organization_id = $1 AND weekday = $2
+             AND active_from <= $3::date
+             AND (archived_on IS NULL OR archived_on > $3::date)`,
+          [scope.organizationId, wd, sessionDate]
+        ),
+      ]);
+
+      const daySessions = daySessionsRes.rows.map(normalizeSessionRow);
+      const sessionConflict = daySessions.find(
+        (s) =>
+          s.status !== 'cancelled' &&
+          sameStudentIdentity(s.athleteId, s.studentName, cleanAthleteId, cleanName) &&
+          timesOverlap(s.startTime, s.durationMinutes, startTime, dur)
+      );
+      if (sessionConflict) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          error: `${cleanName} já possui uma aula em ${formatBrIso(sessionDate)} às ${sessionConflict.startTime}. Não é possível duplicar aulas no mesmo horário.`,
+        });
+      }
+
+      const daySlots = daySlotsRes.rows.map(normalizeSlotRow);
+      const cancelledSlotIds = new Set(daySessions.filter((s) => s.slotId).map((s) => s.slotId!));
+      const slotConflict = daySlots.find((sl) => {
+        if (cancelledSlotIds.has(sl.id)) return false;
+        if (sl.pausedFrom && sl.pausedUntil && sessionDate >= sl.pausedFrom && sessionDate <= sl.pausedUntil) return false;
+        if (!sameStudentIdentity(sl.athleteId, sl.studentName, cleanAthleteId, cleanName)) return false;
+        return timesOverlap(sl.startTime, sl.durationMinutes, startTime, dur);
+      });
+      if (slotConflict) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          error: `${cleanName} já possui aula fixa em ${formatBrIso(sessionDate)} às ${slotConflict.startTime}. Não é possível duplicar aulas no mesmo horário.`,
+        });
+      }
+
       const id = randomUUID();
-      const r = await pool.query(
+      const r = await client.query(
         `INSERT INTO lb_agenda.sessions(id, organization_id, slot_id, athlete_id, student_name, session_date, start_time, duration_minutes, price_cents, color, status, note, updated_by)
          VALUES($1,$2,NULL,$3,$4,$5::date,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
         [id, scope.organizationId, cleanAthleteId, cleanName, sessionDate, startTime, dur, price, cleanColor, cleanStatus, cleanNote, scope.userId]
       );
+      await client.query('COMMIT');
       res.status(201).json({ session: normalizeSessionRow(r.rows[0]) });
     } catch (err: any) {
+      await client.query('ROLLBACK').catch(() => {});
       console.error('[Agenda] create session:', err?.message || err);
       res.status(503).json({ error: 'Não foi possível criar a aula.' });
+    } finally {
+      client.release();
     }
   });
 
@@ -1053,6 +1306,52 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      const checkMoveOrTimeConflict = async (opts: {
+        athleteId: string | null;
+        studentName: string;
+        dateIso: string;
+        start: string;
+        dur: number;
+        excludeSessionId?: string | null;
+        excludeSlotIdOnOriginDate?: string | null;
+      }): Promise<string | null> => {
+        const wd = weekdayFromIso(opts.dateIso);
+        const [sRes, slRes] = await Promise.all([
+          client.query(
+            `SELECT * FROM lb_agenda.sessions WHERE organization_id = $1 AND session_date = $2::date`,
+            [scope.organizationId, opts.dateIso]
+          ),
+          client.query(
+            `SELECT * FROM lb_agenda.slots
+             WHERE organization_id = $1 AND weekday = $2
+               AND active_from <= $3::date AND (archived_on IS NULL OR archived_on > $3::date)`,
+            [scope.organizationId, wd, opts.dateIso]
+          ),
+        ]);
+        const dSessions = sRes.rows.map(normalizeSessionRow);
+        const conflictS = dSessions.find(
+          (s) =>
+            s.id !== opts.excludeSessionId &&
+            s.status !== 'cancelled' &&
+            sameStudentIdentity(s.athleteId, s.studentName, opts.athleteId, opts.studentName) &&
+            timesOverlap(s.startTime, s.durationMinutes, opts.start, opts.dur)
+        );
+        if (conflictS) return conflictS.startTime;
+
+        const handledSlots = new Set(dSessions.filter((s) => s.slotId).map((s) => s.slotId!));
+        const dSlots = slRes.rows.map(normalizeSlotRow);
+        const conflictSl = dSlots.find((sl) => {
+          if (opts.excludeSlotIdOnOriginDate && sl.id === opts.excludeSlotIdOnOriginDate && opts.dateIso === sessionDate) {
+            return false;
+          }
+          if (handledSlots.has(sl.id)) return false;
+          if (sl.pausedFrom && sl.pausedUntil && opts.dateIso >= sl.pausedFrom && opts.dateIso <= sl.pausedUntil) return false;
+          if (!sameStudentIdentity(sl.athleteId, sl.studentName, opts.athleteId, opts.studentName)) return false;
+          return timesOverlap(sl.startTime, sl.durationMinutes, opts.start, opts.dur);
+        });
+        return conflictSl ? conflictSl.startTime : null;
+      };
+
       if (slotId) {
         if (!VALID_UUID_RE.test(slotId)) {
           await client.query('ROLLBACK');
@@ -1086,6 +1385,24 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
         const effectiveNote = note !== undefined ? String(note).trim().slice(0, 500) : (existing.rows[0]?.note ?? slot.note ?? '');
         const effectiveActor = resolveAbsenceActor(existing.rows[0]?.absence_actor || '');
         const effectiveReason = resolveAbsenceReason(existing.rows[0]?.absence_reason || '');
+
+        if (status !== 'cancelled' && (targetDate !== sessionDate || effectiveStart !== (existing.rows[0]?.start_time || slot.start_time))) {
+          const conflictTime = await checkMoveOrTimeConflict({
+            athleteId: slot.athlete_id || null,
+            studentName: slot.student_name,
+            dateIso: targetDate,
+            start: effectiveStart,
+            dur: effectiveDur,
+            excludeSessionId: existing.rows[0]?.id || null,
+            excludeSlotIdOnOriginDate: slotId,
+          });
+          if (conflictTime) {
+            await client.query('ROLLBACK');
+            return res.status(409).json({
+              error: `${slot.student_name} já possui outra aula em ${formatBrIso(targetDate)} às ${conflictTime}.`,
+            });
+          }
+        }
 
         if (targetDate !== sessionDate) {
           // Suppress the original recurring occurrence on sessionDate so materializeRange will not recreate it,
@@ -1150,6 +1467,24 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
       const effectiveNote = note !== undefined ? String(note).trim().slice(0, 500) : row.note;
       const effectiveActor = resolveAbsenceActor(row.absence_actor || '');
       const effectiveReason = resolveAbsenceReason(row.absence_reason || '');
+
+      const originDateStr = typeof row.session_date === 'string' ? row.session_date.slice(0, 10) : new Date(row.session_date).toISOString().slice(0, 10);
+      if (status !== 'cancelled' && (targetDate !== originDateStr || effectiveStart !== row.start_time)) {
+        const conflictTime = await checkMoveOrTimeConflict({
+          athleteId: row.athlete_id || null,
+          studentName: row.student_name,
+          dateIso: targetDate,
+          start: effectiveStart,
+          dur: effectiveDur,
+          excludeSessionId: sessionId,
+        });
+        if (conflictTime) {
+          await client.query('ROLLBACK');
+          return res.status(409).json({
+            error: `${row.student_name} já possui outra aula em ${formatBrIso(targetDate)} às ${conflictTime}.`,
+          });
+        }
+      }
 
       const updated = await client.query(
         `UPDATE lb_agenda.sessions
