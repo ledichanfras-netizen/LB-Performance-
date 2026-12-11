@@ -93,6 +93,16 @@ interface ClosingReceipt {
   method: string;
   paidOn: string;
   note: string;
+  sessionDates?: string[];
+}
+
+interface OpenSessionItem {
+  id: string;
+  sessionDate: string;
+  startTime: string;
+  durationMinutes: number;
+  priceCents: number;
+  note: string;
 }
 
 interface StudentMonthlySummary {
@@ -107,6 +117,9 @@ interface StudentMonthlySummary {
   closedCents: number;
   openCents: number;
   openSessionIds: string[];
+  openSessions?: OpenSessionItem[];
+  otherMonthsOpenSessions?: OpenSessionItem[];
+  otherMonthsOpenCents?: number;
   missedItems?: Array<{
     id: string | null;
     sessionDate: string;
@@ -343,10 +356,22 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
 
   // Closing Payment Modal
   const [closingTarget, setClosingTarget] = useState<StudentMonthlySummary | null>(null);
+  const [closingSelectedIds, setClosingSelectedIds] = useState<string[]>([]);
   const [closingAmount, setClosingAmount] = useState('');
+  const [closingAmountManual, setClosingAmountManual] = useState(false);
   const [closingMethod, setClosingMethod] = useState('pix');
   const [closingPaidOn, setClosingPaidOn] = useState(today);
   const [closingNote, setClosingNote] = useState('');
+
+  // Append Sessions to Existing Closing Modal
+  const [appendTarget, setAppendTarget] = useState<{
+    student: StudentMonthlySummary;
+    closing: ClosingReceipt;
+  } | null>(null);
+  const [appendSelectedIds, setAppendSelectedIds] = useState<string[]>([]);
+  const [appendAmount, setAppendAmount] = useState('');
+  const [appendAmountManual, setAppendAmountManual] = useState(false);
+  const [appendNote, setAppendNote] = useState('');
 
   const apiFetch = useCallback(
     async (path: string, options?: RequestInit) => {
@@ -1000,17 +1025,53 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
     }
   };
 
+  const getAllStudentOpenSessions = (student: StudentMonthlySummary): OpenSessionItem[] => [
+    ...(student.openSessions || []),
+    ...(student.otherMonthsOpenSessions || []),
+  ];
+
   const openClosingModal = (student: StudentMonthlySummary) => {
+    const monthItems = student.openSessions || [];
+    const otherItems = student.otherMonthsOpenSessions || [];
+    const defaultSelected =
+      monthItems.length > 0 ? monthItems.map((s) => s.id) : otherItems.map((s) => s.id);
+    const selectedSet = new Set(defaultSelected);
+    const initialCents = [...monthItems, ...otherItems]
+      .filter((s) => selectedSet.has(s.id))
+      .reduce((acc, s) => acc + s.priceCents, 0);
+
     setClosingTarget(student);
-    setClosingAmount(formatInputMoney(student.openCents));
+    setClosingSelectedIds(defaultSelected);
+    setClosingAmount(formatInputMoney(initialCents));
+    setClosingAmountManual(false);
     setClosingMethod('pix');
     setClosingPaidOn(today);
-    setClosingNote(`Fechamento ${formatMonthTitle(selectedMonth)} · ${student.openSessionIds.length} aula(s)`);
+    setClosingNote(`Fechamento ${formatMonthTitle(selectedMonth)} · ${defaultSelected.length} aula(s)`);
+  };
+
+  const applyClosingSelection = (nextIds: string[], student: StudentMonthlySummary) => {
+    setClosingSelectedIds(nextIds);
+    const selectedSet = new Set(nextIds);
+    const sumCents = getAllStudentOpenSessions(student)
+      .filter((s) => selectedSet.has(s.id))
+      .reduce((acc, s) => acc + s.priceCents, 0);
+    if (!closingAmountManual) {
+      setClosingAmount(formatInputMoney(sumCents));
+    }
+    setClosingNote((prev) =>
+      prev.startsWith(`Fechamento ${formatMonthTitle(selectedMonth)} ·`)
+        ? `Fechamento ${formatMonthTitle(selectedMonth)} · ${nextIds.length} aula(s)`
+        : prev
+    );
   };
 
   const handleConfirmClosing = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!closingTarget || readOnly) return;
+    if (closingSelectedIds.length === 0) {
+      toast.error('Selecione pelo menos uma aula para fechar.');
+      return;
+    }
     const cents = parseMoneyToCents(closingAmount);
     if (cents === null) {
       toast.error('Informe um valor válido.');
@@ -1025,7 +1086,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
           studentKey: closingTarget.studentKey,
           studentName: closingTarget.studentName,
           athleteId: closingTarget.athleteId,
-          sessionIds: closingTarget.openSessionIds,
+          sessionIds: closingSelectedIds,
           amountCents: cents,
           method: closingMethod,
           paidOn: closingPaidOn,
@@ -1038,6 +1099,64 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
       loadRange().catch(() => {});
     } catch (err: any) {
       toast.error(err.message || 'Erro ao fechar mês.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const openAppendModal = (student: StudentMonthlySummary, closing: ClosingReceipt) => {
+    setAppendTarget({ student, closing });
+    setAppendSelectedIds([]);
+    setAppendAmount(formatInputMoney(closing.amountCents));
+    setAppendAmountManual(false);
+    setAppendNote(closing.note || '');
+  };
+
+  const applyAppendSelection = (
+    nextIds: string[],
+    student: StudentMonthlySummary,
+    closing: ClosingReceipt
+  ) => {
+    setAppendSelectedIds(nextIds);
+    if (!appendAmountManual) {
+      const selectedSet = new Set(nextIds);
+      const addedCents = getAllStudentOpenSessions(student)
+        .filter((s) => selectedSet.has(s.id))
+        .reduce((acc, s) => acc + s.priceCents, 0);
+      setAppendAmount(formatInputMoney(closing.amountCents + addedCents));
+    }
+  };
+
+  const handleConfirmAppend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!appendTarget || readOnly) return;
+    if (appendSelectedIds.length === 0) {
+      toast.error('Selecione pelo menos uma aula para incluir.');
+      return;
+    }
+    const cents = parseMoneyToCents(appendAmount);
+    if (cents === null) {
+      toast.error('Informe um valor total válido.');
+      return;
+    }
+    setBusyKey('append-closing');
+    try {
+      await apiFetch(`closings/${appendTarget.closing.id}/add-sessions`, {
+        method: 'POST',
+        body: JSON.stringify({
+          sessionIds: appendSelectedIds,
+          amountCents: cents,
+          note: appendNote,
+        }),
+      });
+      toast.success(
+        `${appendSelectedIds.length} aula(s) incluída(s) no fechamento de ${appendTarget.student.studentName}!`
+      );
+      setAppendTarget(null);
+      await loadSummary();
+      loadRange().catch(() => {});
+    } catch (err: any) {
+      toast.error(err.message || 'Não foi possível incluir as aulas.');
     } finally {
       setBusyKey(null);
     }
@@ -1740,98 +1859,140 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
               </div>
             ) : (
               <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
-                {summary.students.map((st) => (
-                  <div key={st.studentKey} className="lb-agenda-closing-card">
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <h4 className="font-black text-base">{st.studentName}</h4>
-                        <p className="text-xs opacity-75 mt-0.5">
-                          <strong className="text-emerald-400">{st.completedCount}</strong> OK ·{' '}
-                          <span className="text-rose-400">{st.missedCount}</span> não dada(s)
-                          {st.pendingPastCount > 0 && (
-                            <> · <span className="text-amber-400">{st.pendingPastCount} pendente(s)</span></>
+                {summary.students.map((st) => {
+                  const otherOpenCount = st.otherMonthsOpenSessions?.length ?? 0;
+                  const otherOpenCents = st.otherMonthsOpenCents ?? 0;
+                  const totalSelectableCount =
+                    (st.openSessions?.length ?? st.openSessionIds.length) + otherOpenCount;
+
+                  return (
+                    <div key={st.studentKey} className="lb-agenda-closing-card">
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <h4 className="font-black text-base">{st.studentName}</h4>
+                          <p className="text-xs opacity-75 mt-0.5">
+                            <strong className="text-emerald-400">{st.completedCount}</strong> OK ·{' '}
+                            <span className="text-rose-400">{st.missedCount}</span> não dada(s)
+                            {st.pendingPastCount > 0 && (
+                              <> · <span className="text-amber-400">{st.pendingPastCount} pendente(s)</span></>
+                            )}
+                          </p>
+                          {otherOpenCount > 0 && (
+                            <p className="text-[11px] font-bold text-amber-400 mt-0.5">
+                              + {otherOpenCount} em aberto de outro(s) mês(es) ({formatMoney(otherOpenCents)})
+                            </p>
                           )}
-                        </p>
+                        </div>
+                        <div className="text-right">
+                          <span className="text-[10px] uppercase font-bold opacity-65 block">Em aberto</span>
+                          <strong className="text-lg font-black tabular-nums text-emerald-400">
+                            {formatMoney(st.openCents)}
+                          </strong>
+                        </div>
                       </div>
-                      <div className="text-right">
-                        <span className="text-[10px] uppercase font-bold opacity-65 block">Em aberto</span>
-                        <strong className="text-lg font-black tabular-nums text-emerald-400">
-                          {formatMoney(st.openCents)}
-                        </strong>
+
+                      <div className="flex items-center justify-between text-xs pt-2 border-t lb-agenda-divider">
+                        <span className="opacity-75">Total produzido no mês</span>
+                        <strong className="tabular-nums">{formatMoney(st.completedCents)}</strong>
                       </div>
-                    </div>
 
-                    <div className="flex items-center justify-between text-xs pt-2 border-t lb-agenda-divider">
-                      <span className="opacity-75">Total produzido no mês</span>
-                      <strong className="tabular-nums">{formatMoney(st.completedCents)}</strong>
-                    </div>
-
-                    {st.missedItems && st.missedItems.length > 0 && (
-                      <div className="space-y-1 pt-1">
-                        <span className="text-[10px] uppercase font-bold opacity-65 block">
-                          Motivos das aulas não dadas
-                        </span>
-                        {st.missedItems.map((m, idx) => (
-                          <div
-                            key={m.id || `${m.sessionDate}-${idx}`}
-                            className="text-xs px-2.5 py-1.5 rounded-lg border border-rose-500/25 bg-rose-500/5"
-                          >
-                            <span className="font-bold tabular-nums">{formatBrDate(m.sessionDate)}</span>{' '}
-                            <span className="text-rose-400 font-bold">
-                              ·{' '}
-                              {m.absenceActor === 'coach'
-                                ? 'Eu não pude ir'
-                                : m.absenceActor === 'student'
-                                  ? 'Aluno não foi'
-                                  : 'Não dada'}
-                            </span>
-                            {m.absenceReason && (
-                              <span className="opacity-85"> — {m.absenceReason}</span>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {st.closings.length > 0 && (
-                      <div className="space-y-1.5 pt-1">
-                        {st.closings.map((c) => (
-                          <div key={c.id} className="lb-agenda-receipt-row">
-                            <div className="text-xs">
-                              <strong className="text-emerald-400 tabular-nums">{formatMoney(c.amountCents)}</strong>{' '}
-                              <span className="opacity-80">
-                                · {METHOD_LABELS[c.method] || c.method} em {formatBrDate(c.paidOn)} ({c.sessionsCount} aula{c.sessionsCount > 1 ? 's' : ''})
+                      {st.missedItems && st.missedItems.length > 0 && (
+                        <div className="space-y-1 pt-1">
+                          <span className="text-[10px] uppercase font-bold opacity-65 block">
+                            Motivos das aulas não dadas
+                          </span>
+                          {st.missedItems.map((m, idx) => (
+                            <div
+                              key={m.id || `${m.sessionDate}-${idx}`}
+                              className="text-xs px-2.5 py-1.5 rounded-lg border border-rose-500/25 bg-rose-500/5"
+                            >
+                              <span className="font-bold tabular-nums">{formatBrDate(m.sessionDate)}</span>{' '}
+                              <span className="text-rose-400 font-bold">
+                                ·{' '}
+                                {m.absenceActor === 'coach'
+                                  ? 'Eu não pude ir'
+                                  : m.absenceActor === 'student'
+                                    ? 'Aluno não foi'
+                                    : 'Não dada'}
                               </span>
+                              {m.absenceReason && (
+                                <span className="opacity-85"> — {m.absenceReason}</span>
+                              )}
                             </div>
-                            {!readOnly && (
-                              <button
-                                type="button"
-                                disabled={busyKey === `void-${c.id}`}
-                                onClick={() => handleVoidClosing(c.id)}
-                                className="text-[11px] font-bold opacity-75 hover:opacity-100 flex items-center gap-1"
-                                title="Reabrir fechamento"
-                              >
-                                <RotateCcw className="w-3 h-3" />
-                                Reabrir
-                              </button>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    )}
+                          ))}
+                        </div>
+                      )}
 
-                    {!readOnly && st.openSessionIds.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => openClosingModal(st)}
-                        className="lb-agenda-primary-btn w-full justify-center mt-2"
-                      >
-                        <DollarSign className="w-4 h-4" />
-                        <span>Fechar e Registrar Recebimento ({st.openSessionIds.length} aula{st.openSessionIds.length > 1 ? 's' : ''})</span>
-                      </button>
-                    )}
-                  </div>
-                ))}
+                      {st.closings.length > 0 && (
+                        <div className="space-y-1.5 pt-1">
+                          {st.closings.map((c) => {
+                            const shortDates =
+                              c.sessionDates && c.sessionDates.length > 0
+                                ? c.sessionDates.map((d) => `${d.slice(8, 10)}/${d.slice(5, 7)}`).join(', ')
+                                : '';
+                            return (
+                              <div key={c.id} className="lb-agenda-receipt-row flex-wrap">
+                                <div className="text-xs min-w-0 flex-1">
+                                  <strong className="text-emerald-400 tabular-nums">{formatMoney(c.amountCents)}</strong>{' '}
+                                  <span className="opacity-80">
+                                    · {METHOD_LABELS[c.method] || c.method} em {formatBrDate(c.paidOn)} ({c.sessionsCount} aula{c.sessionsCount > 1 ? 's' : ''})
+                                  </span>
+                                  {shortDates && (
+                                    <span className="block text-[11px] opacity-65 truncate" title={shortDates}>
+                                      Datas: {shortDates}
+                                    </span>
+                                  )}
+                                </div>
+                                {!readOnly && (
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    {totalSelectableCount > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openAppendModal(st, c)}
+                                        className="text-[11px] font-bold text-emerald-400 hover:underline flex items-center gap-0.5"
+                                        title="Incluir mais aulas abertas neste fechamento"
+                                      >
+                                        <Plus className="w-3 h-3" />
+                                        Incluir aulas
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      disabled={busyKey === `void-${c.id}`}
+                                      onClick={() => handleVoidClosing(c.id)}
+                                      className="text-[11px] font-bold opacity-75 hover:opacity-100 flex items-center gap-1"
+                                      title="Reabrir fechamento"
+                                    >
+                                      <RotateCcw className="w-3 h-3" />
+                                      Reabrir
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {!readOnly && totalSelectableCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => openClosingModal(st)}
+                          className="lb-agenda-primary-btn w-full justify-center mt-2"
+                        >
+                          <DollarSign className="w-4 h-4" />
+                          <span>
+                            {st.openSessionIds.length > 0 && otherOpenCount > 0
+                              ? `Fechar Recebimento (${st.openSessionIds.length} + ${otherOpenCount} de outro mês)`
+                              : st.openSessionIds.length > 0
+                                ? `Fechar e Registrar Recebimento (${st.openSessionIds.length} aula${st.openSessionIds.length > 1 ? 's' : ''})`
+                                : `Fechar Aulas de Outro Mês (${otherOpenCount})`}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -3080,109 +3241,423 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
 
       {/* MODAL: FECHAR MÊS E REGISTRAR RECEBIMENTO */}
       {closingTarget &&
-        createPortal(
-          <div
-            className="lb-agenda-modal-backdrop"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Fechar mês do aluno"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setClosingTarget(null);
-            }}
-          >
-            <div className="lb-agenda-modal-card">
-              <div className="lb-agenda-modal-head flex items-start justify-between gap-3">
-                <div>
-                  <h3 className="text-lg font-black">Fechar Mês · {closingTarget.studentName}</h3>
-                  <p className="text-xs opacity-75">
-                    {closingTarget.openSessionIds.length} aula(s) dada(s) em aberto em {formatMonthTitle(selectedMonth)}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  aria-label="Fechar"
-                  onClick={() => setClosingTarget(null)}
-                  className="lb-agenda-icon-btn"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
+        (() => {
+          const monthItems = closingTarget.openSessions || [];
+          const otherItems = closingTarget.otherMonthsOpenSessions || [];
+          const allItems = [...monthItems, ...otherItems];
+          const selectedSet = new Set(closingSelectedIds);
+          const selectedSumCents = allItems
+            .filter((s) => selectedSet.has(s.id))
+            .reduce((acc, s) => acc + s.priceCents, 0);
 
-              <form onSubmit={handleConfirmClosing} className="lb-agenda-modal-form">
-                <div className="lb-agenda-modal-body space-y-4">
-                  <div className="grid sm:grid-cols-2 gap-3">
+          const toggleItem = (id: string) => {
+            const next = selectedSet.has(id)
+              ? closingSelectedIds.filter((x) => x !== id)
+              : [...closingSelectedIds, id];
+            applyClosingSelection(next, closingTarget);
+          };
+
+          const renderSessionCheckbox = (s: OpenSessionItem, showMonthTag?: boolean) => {
+            const checked = selectedSet.has(s.id);
+            const wd = WEEKDAY_NAME_BY_NUM[new Date(`${s.sessionDate}T12:00:00Z`).getUTCDay()];
+            return (
+              <label
+                key={s.id}
+                className={`flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl border cursor-pointer transition-colors ${
+                  checked
+                    ? 'border-emerald-500/60 bg-emerald-500/10'
+                    : 'lb-agenda-divider opacity-75 hover:opacity-100'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => toggleItem(s.id)}
+                    className="w-4 h-4 accent-emerald-500 shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold tabular-nums flex flex-wrap items-center gap-1.5">
+                      <span>{formatBrDate(s.sessionDate)}</span>
+                      <span className="opacity-70">({wd} · {s.startTime})</span>
+                      {showMonthTag && (
+                        <span className="text-[10px] font-black uppercase px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400">
+                          {formatMonthTitle(s.sessionDate.slice(0, 7))}
+                        </span>
+                      )}
+                    </div>
+                    {s.note && <p className="text-[11px] opacity-70 truncate">{s.note}</p>}
+                  </div>
+                </div>
+                <span className="text-xs font-black tabular-nums text-emerald-400 shrink-0">
+                  {formatMoney(s.priceCents)}
+                </span>
+              </label>
+            );
+          };
+
+          return createPortal(
+            <div
+              className="lb-agenda-modal-backdrop"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Fechar mês do aluno"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setClosingTarget(null);
+              }}
+            >
+              <div className="lb-agenda-modal-card">
+                <div className="lb-agenda-modal-head flex items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-lg font-black">Fechar Mês · {closingTarget.studentName}</h3>
+                    <p className="text-xs opacity-75">
+                      {closingSelectedIds.length} aula(s) selecionada(s) · Soma: {formatMoney(selectedSumCents)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Fechar"
+                    onClick={() => setClosingTarget(null)}
+                    className="lb-agenda-icon-btn"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <form onSubmit={handleConfirmClosing} className="lb-agenda-modal-form">
+                  <div className="lb-agenda-modal-body space-y-4">
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-bold uppercase tracking-wider opacity-80">
+                          Selecione as aulas deste fechamento
+                        </span>
+                        <div className="flex items-center gap-2 text-[11px] font-bold">
+                          {monthItems.length > 0 && otherItems.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                applyClosingSelection(
+                                  monthItems.map((s) => s.id),
+                                  closingTarget
+                                )
+                              }
+                              className="text-emerald-400 hover:underline"
+                            >
+                              Só {MONTH_NAMES[Number(selectedMonth.slice(5, 7)) - 1]}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              applyClosingSelection(
+                                allItems.map((s) => s.id),
+                                closingTarget
+                              )
+                            }
+                            className="text-emerald-400 hover:underline"
+                          >
+                            Todas ({allItems.length})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => applyClosingSelection([], closingTarget)}
+                            className="opacity-70 hover:opacity-100"
+                          >
+                            Limpar
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="max-h-56 overflow-y-auto space-y-2 pr-1">
+                        {monthItems.length > 0 && (
+                          <div className="space-y-1.5">
+                            <span className="text-[11px] font-bold opacity-70 block">
+                              Em aberto em {formatMonthTitle(selectedMonth)} ({monthItems.length})
+                            </span>
+                            {monthItems.map((s) => renderSessionCheckbox(s, false))}
+                          </div>
+                        )}
+                        {otherItems.length > 0 && (
+                          <div className="space-y-1.5 pt-1">
+                            <span className="text-[11px] font-bold text-amber-400 block">
+                              Em aberto de outro(s) mês(es) ({otherItems.length})
+                            </span>
+                            {otherItems.map((s) => renderSessionCheckbox(s, true))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid sm:grid-cols-2 gap-3">
+                      <label className="block space-y-1">
+                        <span className="text-xs font-bold uppercase tracking-wider opacity-80">Valor recebido (R$)</span>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={closingAmount}
+                          onChange={(e) => {
+                            setClosingAmount(e.target.value);
+                            setClosingAmountManual(true);
+                          }}
+                          className="lb-agenda-input w-full tabular-nums font-bold"
+                          required
+                        />
+                        {closingAmountManual && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setClosingAmountManual(false);
+                              setClosingAmount(formatInputMoney(selectedSumCents));
+                            }}
+                            className="text-[11px] font-bold text-emerald-400 hover:underline"
+                          >
+                            Usar soma selecionada ({formatMoney(selectedSumCents)})
+                          </button>
+                        )}
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-xs font-bold uppercase tracking-wider opacity-80">Forma de pagamento</span>
+                        <select
+                          value={closingMethod}
+                          onChange={(e) => setClosingMethod(e.target.value)}
+                          className="lb-agenda-input w-full"
+                        >
+                          <option value="pix">Pix</option>
+                          <option value="cash">Dinheiro</option>
+                          <option value="transfer">Transferência</option>
+                          <option value="card">Cartão</option>
+                          <option value="payment_link">Link de pagamento</option>
+                          <option value="courtesy">Cortesia</option>
+                        </select>
+                      </label>
+                    </div>
+
                     <label className="block space-y-1">
-                      <span className="text-xs font-bold uppercase tracking-wider opacity-80">Valor recebido (R$)</span>
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        value={closingAmount}
-                        onChange={(e) => setClosingAmount(e.target.value)}
-                        className="lb-agenda-input w-full tabular-nums font-bold"
+                      <span className="text-xs font-bold uppercase tracking-wider opacity-80">Data do recebimento</span>
+                      <BrazilianDateInput
+                        value={closingPaidOn}
+                        onChange={setClosingPaidOn}
+                        className="lb-agenda-input w-full"
                         required
                       />
                     </label>
+
                     <label className="block space-y-1">
-                      <span className="text-xs font-bold uppercase tracking-wider opacity-80">Forma de pagamento</span>
-                      <select
-                        value={closingMethod}
-                        onChange={(e) => setClosingMethod(e.target.value)}
+                      <span className="text-xs font-bold uppercase tracking-wider opacity-80">Observação</span>
+                      <input
+                        type="text"
+                        maxLength={300}
+                        value={closingNote}
+                        onChange={(e) => setClosingNote(e.target.value)}
                         className="lb-agenda-input w-full"
-                      >
-                        <option value="pix">Pix</option>
-                        <option value="cash">Dinheiro</option>
-                        <option value="transfer">Transferência</option>
-                        <option value="card">Cartão</option>
-                        <option value="payment_link">Link de pagamento</option>
-                        <option value="courtesy">Cortesia</option>
-                      </select>
+                      />
                     </label>
                   </div>
 
-                  <label className="block space-y-1">
-                    <span className="text-xs font-bold uppercase tracking-wider opacity-80">Data do recebimento</span>
-                    <BrazilianDateInput
-                      value={closingPaidOn}
-                      onChange={setClosingPaidOn}
-                      className="lb-agenda-input w-full"
-                      required
-                    />
-                  </label>
+                  <div className="lb-agenda-modal-footer">
+                    <button
+                      type="button"
+                      onClick={() => setClosingTarget(null)}
+                      className="lb-agenda-nav-btn font-bold"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={busyKey === 'closing' || closingSelectedIds.length === 0}
+                      className="lb-agenda-primary-btn"
+                    >
+                      <Check className="w-4 h-4" />
+                      {busyKey === 'closing'
+                        ? 'Registrando…'
+                        : `Confirmar Fechamento (${closingSelectedIds.length})`}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>,
+            document.body
+          );
+        })()}
 
-                  <label className="block space-y-1">
-                    <span className="text-xs font-bold uppercase tracking-wider opacity-80">Observação</span>
-                    <input
-                      type="text"
-                      maxLength={300}
-                      value={closingNote}
-                      onChange={(e) => setClosingNote(e.target.value)}
-                      className="lb-agenda-input w-full"
-                    />
-                  </label>
-                </div>
+      {/* MODAL: INCLUIR MAIS AULAS EM FECHAMENTO EXISTENTE */}
+      {appendTarget &&
+        (() => {
+          const allOpen = getAllStudentOpenSessions(appendTarget.student);
+          const selectedSet = new Set(appendSelectedIds);
+          const addedCents = allOpen
+            .filter((s) => selectedSet.has(s.id))
+            .reduce((acc, s) => acc + s.priceCents, 0);
+          const suggestedTotalCents = appendTarget.closing.amountCents + addedCents;
 
-                <div className="lb-agenda-modal-footer">
+          const toggleAppend = (id: string) => {
+            const next = selectedSet.has(id)
+              ? appendSelectedIds.filter((x) => x !== id)
+              : [...appendSelectedIds, id];
+            applyAppendSelection(next, appendTarget.student, appendTarget.closing);
+          };
+
+          return createPortal(
+            <div
+              className="lb-agenda-modal-backdrop"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Incluir aulas no fechamento"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setAppendTarget(null);
+              }}
+            >
+              <div className="lb-agenda-modal-card">
+                <div className="lb-agenda-modal-head flex items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-lg font-black">Incluir Aulas · {appendTarget.student.studentName}</h3>
+                    <p className="text-xs opacity-75">
+                      Fechamento atual: {appendTarget.closing.sessionsCount} aula(s) ·{' '}
+                      {formatMoney(appendTarget.closing.amountCents)} em {formatBrDate(appendTarget.closing.paidOn)}
+                    </p>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => setClosingTarget(null)}
-                    className="lb-agenda-nav-btn font-bold"
+                    aria-label="Fechar"
+                    onClick={() => setAppendTarget(null)}
+                    className="lb-agenda-icon-btn"
                   >
-                    Cancelar
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={busyKey === 'closing'}
-                    className="lb-agenda-primary-btn"
-                  >
-                    <Check className="w-4 h-4" />
-                    {busyKey === 'closing' ? 'Registrando…' : 'Confirmar Fechamento'}
+                    <X className="w-4 h-4" />
                   </button>
                 </div>
-              </form>
-            </div>
-          </div>,
-          document.body
-        )}
+
+                <form onSubmit={handleConfirmAppend} className="lb-agenda-modal-form">
+                  <div className="lb-agenda-modal-body space-y-4">
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold uppercase tracking-wider opacity-80">
+                          Aulas em aberto para incluir ({appendSelectedIds.length} selecionada(s))
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            applyAppendSelection(
+                              allOpen.map((s) => s.id),
+                              appendTarget.student,
+                              appendTarget.closing
+                            )
+                          }
+                          className="text-[11px] font-bold text-emerald-400 hover:underline"
+                        >
+                          Selecionar todas ({allOpen.length})
+                        </button>
+                      </div>
+
+                      <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
+                        {allOpen.map((s) => {
+                          const checked = selectedSet.has(s.id);
+                          const isOtherMonth = s.sessionDate.slice(0, 7) !== selectedMonth;
+                          const wd = WEEKDAY_NAME_BY_NUM[new Date(`${s.sessionDate}T12:00:00Z`).getUTCDay()];
+                          return (
+                            <label
+                              key={s.id}
+                              className={`flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl border cursor-pointer transition-colors ${
+                                checked
+                                  ? 'border-emerald-500/60 bg-emerald-500/10'
+                                  : 'lb-agenda-divider opacity-80 hover:opacity-100'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleAppend(s.id)}
+                                  className="w-4 h-4 accent-emerald-500 shrink-0"
+                                />
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold tabular-nums flex flex-wrap items-center gap-1.5">
+                                    <span>{formatBrDate(s.sessionDate)}</span>
+                                    <span className="opacity-70">({wd} · {s.startTime})</span>
+                                    {isOtherMonth && (
+                                      <span className="text-[10px] font-black uppercase px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400">
+                                        {formatMonthTitle(s.sessionDate.slice(0, 7))}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {s.note && <p className="text-[11px] opacity-70 truncate">{s.note}</p>}
+                                </div>
+                              </div>
+                              <span className="text-xs font-black tabular-nums text-emerald-400 shrink-0">
+                                + {formatMoney(s.priceCents)}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="grid sm:grid-cols-2 gap-3">
+                      <label className="block space-y-1">
+                        <span className="text-xs font-bold uppercase tracking-wider opacity-80">
+                          Novo valor total do fechamento (R$)
+                        </span>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={appendAmount}
+                          onChange={(e) => {
+                            setAppendAmount(e.target.value);
+                            setAppendAmountManual(true);
+                          }}
+                          className="lb-agenda-input w-full tabular-nums font-bold"
+                          required
+                        />
+                        {appendAmountManual && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAppendAmountManual(false);
+                              setAppendAmount(formatInputMoney(suggestedTotalCents));
+                            }}
+                            className="text-[11px] font-bold text-emerald-400 hover:underline"
+                          >
+                            Usar soma sugerida ({formatMoney(suggestedTotalCents)})
+                          </button>
+                        )}
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-xs font-bold uppercase tracking-wider opacity-80">Observação</span>
+                        <input
+                          type="text"
+                          maxLength={300}
+                          value={appendNote}
+                          onChange={(e) => setAppendNote(e.target.value)}
+                          className="lb-agenda-input w-full"
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="lb-agenda-modal-footer">
+                    <button
+                      type="button"
+                      onClick={() => setAppendTarget(null)}
+                      className="lb-agenda-nav-btn font-bold"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={busyKey === 'append-closing' || appendSelectedIds.length === 0}
+                      className="lb-agenda-primary-btn"
+                    >
+                      <Plus className="w-4 h-4" />
+                      {busyKey === 'append-closing'
+                        ? 'Incluindo…'
+                        : `Incluir ${appendSelectedIds.length} aula(s)`}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>,
+            document.body
+          );
+        })()}
       {/* MODAL: REGISTRAR AULA NÃO DADA (QUEM NÃO PÔDE + MOTIVO) */}
       {missTarget &&
         createPortal(

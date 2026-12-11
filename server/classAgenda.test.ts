@@ -556,4 +556,126 @@ test('agenda supports rescheduling a single recurring class occurrence date and 
   }
 });
 
+test('agenda closing supports selecting specific classes including previous month and adding more classes to an existing closing', async () => {
+  const fx = await createAgendaFixture();
+  try {
+    // Student João has 1 open completed class in Nov 2026 (28/11) and 2 open completed classes in Dec 2026 (02/12, 09/12)
+    const novClass = await fx.reqJson('/sessions', 'POST', {
+      athleteId: 'ath-1',
+      studentName: 'João Silva',
+      sessionDate: '2026-11-28',
+      startTime: '09:00',
+      priceCents: 8000,
+      status: 'completed',
+    });
+    const decClass1 = await fx.reqJson('/sessions', 'POST', {
+      athleteId: 'ath-1',
+      studentName: 'João Silva',
+      sessionDate: '2026-12-02',
+      startTime: '09:00',
+      priceCents: 8000,
+      status: 'completed',
+    });
+    const decClass2 = await fx.reqJson('/sessions', 'POST', {
+      athleteId: 'ath-1',
+      studentName: 'João Silva',
+      sessionDate: '2026-12-09',
+      startTime: '09:00',
+      priceCents: 9000,
+      status: 'completed',
+    });
+    // Another student's open class (cannot be mixed into João's closing)
+    const otherStudentClass = await fx.reqJson('/sessions', 'POST', {
+      studentName: 'Outro Aluno',
+      sessionDate: '2026-12-03',
+      startTime: '10:00',
+      priceCents: 7000,
+      status: 'completed',
+    });
+    assert.equal(novClass.status, 201);
+    assert.equal(decClass1.status, 201);
+    assert.equal(decClass2.status, 201);
+    assert.equal(otherStudentClass.status, 201);
+
+    // 1. Check /summary?month=2026-12 surfaces openSessions AND otherMonthsOpenSessions
+    const sumBefore = await fx.reqJson('/summary?month=2026-12');
+    assert.equal(sumBefore.status, 200);
+    const joaoBefore = sumBefore.json.students.find((s: any) => s.studentName === 'João Silva');
+    assert.ok(joaoBefore);
+    assert.equal(joaoBefore.openSessions.length, 2);
+    assert.equal(joaoBefore.otherMonthsOpenSessions.length, 1);
+    assert.equal(joaoBefore.otherMonthsOpenSessions[0].id, novClass.json.session.id);
+    assert.equal(joaoBefore.otherMonthsOpenCents, 8000);
+
+    // 2. Reject mixing sessions from another student
+    const mixedReject = await fx.reqJson('/close-month', 'POST', {
+      month: '2026-12',
+      studentKey: joaoBefore.studentKey,
+      studentName: joaoBefore.studentName,
+      athleteId: joaoBefore.athleteId,
+      sessionIds: [decClass1.json.session.id, otherStudentClass.json.session.id],
+      method: 'pix',
+      paidOn: '2026-12-10',
+    });
+    assert.equal(mixedReject.status, 400);
+
+    // 3. Close ONLY Nov 28 + Dec 02 (leaving Dec 09 open)
+    const closedPartial = await fx.reqJson('/close-month', 'POST', {
+      month: '2026-12',
+      studentKey: joaoBefore.studentKey,
+      studentName: joaoBefore.studentName,
+      athleteId: joaoBefore.athleteId,
+      sessionIds: [novClass.json.session.id, decClass1.json.session.id],
+      method: 'pix',
+      paidOn: '2026-12-10',
+      note: 'Pacote parcial',
+    });
+    assert.equal(closedPartial.status, 201);
+    assert.equal(closedPartial.json.sessionsCount, 2);
+    assert.equal(closedPartial.json.amountCents, 16000);
+
+    const sumMid = await fx.reqJson('/summary?month=2026-12');
+    const joaoMid = sumMid.json.students.find((s: any) => s.studentName === 'João Silva');
+    assert.equal(joaoMid.openSessionIds.length, 1);
+    assert.equal(joaoMid.openSessionIds[0], decClass2.json.session.id);
+    assert.equal(joaoMid.otherMonthsOpenSessions.length, 0);
+    assert.equal(joaoMid.closings[0].sessionsCount, 2);
+    assert.deepEqual(joaoMid.closings[0].sessionDates, ['2026-11-28', '2026-12-02']);
+
+    // November summary must show Nov 28 as closed (openCents = 0)
+    const novSum = await fx.reqJson('/summary?month=2026-11');
+    const joaoNov = novSum.json.students.find((s: any) => s.studentName === 'João Silva');
+    assert.equal(joaoNov.openCents, 0);
+    assert.equal(joaoNov.openSessionIds.length, 0);
+
+    // 4. Append Dec 09 to the already-created closing
+    const appended = await fx.reqJson(`/closings/${closedPartial.json.closingId}/add-sessions`, 'POST', {
+      sessionIds: [decClass2.json.session.id],
+    });
+    assert.equal(appended.status, 200);
+    assert.equal(appended.json.addedCount, 1);
+    assert.equal(appended.json.sessionsCount, 3);
+    assert.equal(appended.json.amountCents, 25000);
+
+    const sumAfterAppend = await fx.reqJson('/summary?month=2026-12');
+    const joaoAfterAppend = sumAfterAppend.json.students.find((s: any) => s.studentName === 'João Silva');
+    assert.equal(joaoAfterAppend.openSessionIds.length, 0);
+    assert.equal(joaoAfterAppend.openCents, 0);
+    assert.equal(joaoAfterAppend.closings[0].sessionsCount, 3);
+    assert.equal(joaoAfterAppend.closings[0].amountCents, 25000);
+    assert.deepEqual(joaoAfterAppend.closings[0].sessionDates, ['2026-11-28', '2026-12-02', '2026-12-09']);
+
+    // 5. Reopen closing frees all 3 sessions across Nov + Dec
+    const voided = await fx.reqJson(`/closings/${closedPartial.json.closingId}/void`, 'POST', {});
+    assert.equal(voided.status, 200);
+    const sumAfterVoid = await fx.reqJson('/summary?month=2026-12');
+    const joaoAfterVoid = sumAfterVoid.json.students.find((s: any) => s.studentName === 'João Silva');
+    assert.equal(joaoAfterVoid.openSessionIds.length, 2);
+    assert.equal(joaoAfterVoid.otherMonthsOpenSessions.length, 1);
+  } finally {
+    await fx.close();
+  }
+});
+
+
 

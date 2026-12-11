@@ -1168,7 +1168,7 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
     const { start, end } = monthBounds(month);
 
     try {
-      const [slotsRes, sessionsRes, closingsRes] = await Promise.all([
+      const [slotsRes, sessionsRes, closingsRes, otherMonthsOpenRes] = await Promise.all([
         pool.query(
           `SELECT * FROM lb_agenda.slots
            WHERE organization_id = $1 AND active_from <= $3::date AND (archived_on IS NULL OR archived_on > $2::date)`,
@@ -1185,7 +1185,39 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
            ORDER BY created_at DESC`,
           [scope.organizationId, month]
         ),
+        pool.query(
+          `SELECT id, athlete_id, student_name, session_date, start_time, duration_minutes, price_cents, note
+           FROM lb_agenda.sessions
+           WHERE organization_id = $1
+             AND status = 'completed'
+             AND closing_id IS NULL
+             AND (session_date < $2::date OR session_date > $3::date)
+           ORDER BY session_date ASC, start_time ASC`,
+          [scope.organizationId, start, end]
+        ),
       ]);
+
+      const closingIds = closingsRes.rows.map((c: any) => c.id);
+      const closedDatesMap = new Map<string, string[]>();
+      if (closingIds.length > 0) {
+        const closedSessionsRes = await pool.query(
+          `SELECT closing_id, session_date
+           FROM lb_agenda.sessions
+           WHERE organization_id = $1 AND closing_id = ANY($2::uuid[])
+           ORDER BY session_date ASC, start_time ASC`,
+          [scope.organizationId, closingIds]
+        );
+        for (const r of closedSessionsRes.rows) {
+          const cid = r.closing_id;
+          const iso =
+            typeof r.session_date === 'string'
+              ? r.session_date.slice(0, 10)
+              : new Date(r.session_date).toISOString().slice(0, 10);
+          const arr = closedDatesMap.get(cid) || [];
+          arr.push(iso);
+          closedDatesMap.set(cid, arr);
+        }
+      }
 
       const slots = slotsRes.rows.map(normalizeSlotRow);
       const sessions = sessionsRes.rows.map(normalizeSessionRow);
@@ -1198,15 +1230,26 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
           id: c.id,
           month: c.month,
           studentKey: c.student_key,
+          athleteId: c.athlete_id || null,
           studentName: c.student_name,
           sessionsCount: Number(c.sessions_count || 0),
           amountCents: Number(c.amount_cents || 0),
           method: c.method,
           paidOn: typeof c.paid_on === 'string' ? c.paid_on.slice(0, 10) : new Date(c.paid_on).toISOString().slice(0, 10),
           note: c.note || '',
+          sessionDates: closedDatesMap.get(c.id) || [],
         });
         closingMap.set(c.student_key, list);
       }
+
+      type OpenSessionSummaryItem = {
+        id: string;
+        sessionDate: string;
+        startTime: string;
+        durationMinutes: number;
+        priceCents: number;
+        note: string;
+      };
 
       const studentsMap = new Map<
         string,
@@ -1222,6 +1265,9 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
           closedCents: number;
           openCents: number;
           openSessionIds: string[];
+          openSessions: OpenSessionSummaryItem[];
+          otherMonthsOpenSessions: OpenSessionSummaryItem[];
+          otherMonthsOpenCents: number;
           missedItems: Array<{
             id: string | null;
             sessionDate: string;
@@ -1233,16 +1279,15 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
         }
       >();
 
-      for (const ev of events) {
-        const sk = makeStudentKey(ev.athleteId, ev.studentName);
+      const ensureStudentRow = (sk: string, athleteId: string | null, studentName: string) => {
         let row = studentsMap.get(sk);
         if (!row) {
           const closingsForStudent = closingMap.get(sk) || [];
           const closedTotal = closingsForStudent.reduce((acc, c) => acc + c.amountCents, 0);
           row = {
             studentKey: sk,
-            athleteId: ev.athleteId,
-            studentName: ev.studentName,
+            athleteId,
+            studentName,
             completedCount: 0,
             missedCount: 0,
             pendingPastCount: 0,
@@ -1251,11 +1296,20 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
             closedCents: closedTotal,
             openCents: 0,
             openSessionIds: [],
+            openSessions: [],
+            otherMonthsOpenSessions: [],
+            otherMonthsOpenCents: 0,
             missedItems: [],
             closings: closingsForStudent,
           };
           studentsMap.set(sk, row);
         }
+        return row;
+      };
+
+      for (const ev of events) {
+        const sk = makeStudentKey(ev.athleteId, ev.studentName);
+        const row = ensureStudentRow(sk, ev.athleteId, ev.studentName);
 
         if (ev.status === 'completed') {
           row.completedCount += 1;
@@ -1263,6 +1317,14 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
           if (!ev.closingId && ev.id) {
             row.openCents += ev.priceCents;
             row.openSessionIds.push(ev.id);
+            row.openSessions.push({
+              id: ev.id,
+              sessionDate: ev.sessionDate,
+              startTime: ev.startTime,
+              durationMinutes: ev.durationMinutes,
+              priceCents: ev.priceCents,
+              note: ev.note || '',
+            });
           }
         } else if (ev.status === 'missed') {
           row.missedCount += 1;
@@ -1282,13 +1344,32 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
         }
       }
 
+      // Attach unclosed completed sessions from previous/other months so the coach can include them when closing
+      for (const r of otherMonthsOpenRes.rows) {
+        const sk = makeStudentKey(r.athlete_id || null, r.student_name);
+        const row = ensureStudentRow(sk, r.athlete_id || null, r.student_name);
+        const priceCents = Number(r.price_cents || 0);
+        row.otherMonthsOpenSessions.push({
+          id: r.id,
+          sessionDate:
+            typeof r.session_date === 'string'
+              ? r.session_date.slice(0, 10)
+              : new Date(r.session_date).toISOString().slice(0, 10),
+          startTime: r.start_time,
+          durationMinutes: Number(r.duration_minutes || 60),
+          priceCents,
+          note: r.note || '',
+        });
+        row.otherMonthsOpenCents += priceCents;
+      }
+
       // Include any student who has a closing record even if slots were later edited
       for (const [sk, list] of closingMap.entries()) {
         if (!studentsMap.has(sk) && list.length > 0) {
           const closedTotal = list.reduce((acc, c) => acc + c.amountCents, 0);
           studentsMap.set(sk, {
             studentKey: sk,
-            athleteId: null,
+            athleteId: list[0].athleteId || null,
             studentName: list[0].studentName,
             completedCount: 0,
             missedCount: 0,
@@ -1298,6 +1379,9 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
             closedCents: closedTotal,
             openCents: 0,
             openSessionIds: [],
+            openSessions: [],
+            otherMonthsOpenSessions: [],
+            otherMonthsOpenCents: 0,
             missedItems: [],
             closings: list,
           });
@@ -1306,6 +1390,9 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
 
       const students = Array.from(studentsMap.values()).sort((a, b) => {
         if (b.openCents !== a.openCents) return b.openCents - a.openCents;
+        const aTotalOpen = a.openCents + a.otherMonthsOpenCents;
+        const bTotalOpen = b.openCents + b.otherMonthsOpenCents;
+        if (bTotalOpen !== aTotalOpen) return bTotalOpen - aTotalOpen;
         return a.studentName.localeCompare(b.studentName, 'pt-BR');
       });
 
@@ -1335,7 +1422,7 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
     }
   });
 
-  // POST /api/agenda/close-month — close open completed sessions for a student and record receipt
+  // POST /api/agenda/close-month — close selected open completed sessions (same month or other months) and record receipt
   router.post('/close-month', async (req: any, res) => {
     const scope = resolveScope(req);
     if (!scope || scope.supervision) return res.status(403).json({ error: 'Sem permissão para fechar o mês.' });
@@ -1346,9 +1433,9 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
     if (!Array.isArray(sessionIds) || sessionIds.length === 0 || sessionIds.some((id: any) => !VALID_UUID_RE.test(id))) {
       return res.status(400).json({ error: 'Nenhuma aula realizada selecionada para fechamento.' });
     }
+    const uniqueSessionIds = [...new Set<string>(sessionIds)];
     const cleanMethod = typeof method === 'string' && VALID_METHODS.has(method) ? method : 'pix';
     const cleanPaidOn = isValidIsoDate(paidOn) ? paidOn : todaySaoPaulo();
-    const { start, end } = monthBounds(month);
 
     const client = await pool.connect();
     try {
@@ -1359,20 +1446,30 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
            AND id = ANY($2::uuid[])
            AND status = 'completed'
            AND closing_id IS NULL
-           AND session_date BETWEEN $3::date AND $4::date
          FOR UPDATE`,
-        [scope.organizationId, sessionIds, start, end]
+        [scope.organizationId, uniqueSessionIds]
       );
-      if (sessionsRes.rows.length !== sessionIds.length) {
+      if (sessionsRes.rows.length !== uniqueSessionIds.length) {
         await client.query('ROLLBACK');
-        return res.status(400).json({ error: 'Algumas aulas já foram fechadas ou não estão marcadas como OK neste mês.' });
+        return res.status(400).json({ error: 'Algumas aulas selecionadas já foram fechadas ou não estão marcadas como OK.' });
+      }
+      const cleanAthleteId = typeof athleteId === 'string' && athleteId.trim() ? athleteId.trim() : null;
+      const wrongStudent = sessionsRes.rows.some((r: any) => {
+        if (cleanAthleteId && r.athlete_id) {
+          return r.athlete_id !== cleanAthleteId;
+        }
+        return makeStudentKey(r.athlete_id, r.student_name) !== studentKey;
+      });
+      if (wrongStudent) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Todas as aulas do fechamento devem pertencer ao mesmo aluno.' });
       }
 
       const computedCents = sessionsRes.rows.reduce((acc: number, r: any) => acc + Number(r.price_cents || 0), 0);
       const finalCents = amountCents !== undefined && Number.isSafeInteger(Number(amountCents)) && Number(amountCents) >= 0 ? Number(amountCents) : computedCents;
       const closingId = randomUUID();
       const resolvedName = (typeof studentName === 'string' && studentName.trim()) || sessionsRes.rows[0].student_name;
-      const resolvedAthleteId = (typeof athleteId === 'string' && athleteId.trim()) || sessionsRes.rows[0].athlete_id || null;
+      const resolvedAthleteId = cleanAthleteId || sessionsRes.rows[0].athlete_id || null;
 
       await client.query(
         `INSERT INTO lb_agenda.closings(id, organization_id, month, student_key, athlete_id, student_name, sessions_count, amount_cents, method, paid_on, note, created_by)
@@ -1381,7 +1478,7 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
       );
       await client.query(
         `UPDATE lb_agenda.sessions SET closing_id = $2, updated_at = now() WHERE organization_id = $1 AND id = ANY($3::uuid[])`,
-        [scope.organizationId, closingId, sessionIds]
+        [scope.organizationId, closingId, uniqueSessionIds]
       );
       await client.query('COMMIT');
       res.status(201).json({ closingId, sessionsCount: sessionsRes.rows.length, amountCents: finalCents });
@@ -1389,6 +1486,93 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
       await client.query('ROLLBACK').catch(() => {});
       console.error('[Agenda] close-month:', err?.message || err);
       res.status(503).json({ error: 'Não foi possível registrar o fechamento.' });
+    } finally {
+      client.release();
+    }
+  });
+
+  // POST /api/agenda/closings/:id/add-sessions — append open completed sessions to an existing closing
+  router.post('/closings/:id/add-sessions', async (req: any, res) => {
+    const scope = resolveScope(req);
+    if (!scope || scope.supervision) return res.status(403).json({ error: 'Sem permissão para alterar o fechamento.' });
+    if (!VALID_UUID_RE.test(req.params.id)) return res.status(400).json({ error: 'Fechamento inválido.' });
+
+    const { sessionIds, amountCents, note } = req.body || {};
+    if (!Array.isArray(sessionIds) || sessionIds.length === 0 || sessionIds.some((id: any) => !VALID_UUID_RE.test(id))) {
+      return res.status(400).json({ error: 'Selecione ao menos uma aula realizada para incluir.' });
+    }
+    const uniqueSessionIds = [...new Set<string>(sessionIds)];
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const closingRes = await client.query(
+        `SELECT * FROM lb_agenda.closings
+         WHERE id = $1 AND organization_id = $2 AND voided_at IS NULL
+         FOR UPDATE`,
+        [req.params.id, scope.organizationId]
+      );
+      if (!closingRes.rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Fechamento não encontrado ou já reaberto.' });
+      }
+      const closing = closingRes.rows[0];
+
+      const sessionsRes = await client.query(
+        `SELECT * FROM lb_agenda.sessions
+         WHERE organization_id = $1
+           AND id = ANY($2::uuid[])
+           AND status = 'completed'
+           AND closing_id IS NULL
+         FOR UPDATE`,
+        [scope.organizationId, uniqueSessionIds]
+      );
+      if (sessionsRes.rows.length !== uniqueSessionIds.length) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'Algumas aulas selecionadas já foram fechadas ou não estão marcadas como OK.' });
+      }
+      const wrongStudent = sessionsRes.rows.some((r: any) => {
+        if (closing.athlete_id && r.athlete_id) {
+          return r.athlete_id !== closing.athlete_id;
+        }
+        return makeStudentKey(r.athlete_id, r.student_name) !== closing.student_key;
+      });
+      if (wrongStudent) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'As aulas selecionadas não pertencem a este aluno.' });
+      }
+
+      const addedCents = sessionsRes.rows.reduce((acc: number, r: any) => acc + Number(r.price_cents || 0), 0);
+      const nextAmountCents =
+        amountCents !== undefined && Number.isSafeInteger(Number(amountCents)) && Number(amountCents) >= 0
+          ? Number(amountCents)
+          : Number(closing.amount_cents || 0) + addedCents;
+      const nextCount = Number(closing.sessions_count || 0) + sessionsRes.rows.length;
+      const nextNote = typeof note === 'string' ? note.trim().slice(0, 500) : closing.note;
+
+      await client.query(
+        `UPDATE lb_agenda.sessions
+         SET closing_id = $2, updated_at = now()
+         WHERE organization_id = $1 AND id = ANY($3::uuid[])`,
+        [scope.organizationId, closing.id, uniqueSessionIds]
+      );
+      await client.query(
+        `UPDATE lb_agenda.closings
+         SET sessions_count = $3, amount_cents = $4, note = $5
+         WHERE id = $1 AND organization_id = $2`,
+        [closing.id, scope.organizationId, nextCount, nextAmountCents, nextNote]
+      );
+      await client.query('COMMIT');
+      res.json({
+        closingId: closing.id,
+        addedCount: sessionsRes.rows.length,
+        sessionsCount: nextCount,
+        amountCents: nextAmountCents,
+      });
+    } catch (err: any) {
+      await client.query('ROLLBACK').catch(() => {});
+      console.error('[Agenda] add-sessions to closing:', err?.message || err);
+      res.status(503).json({ error: 'Não foi possível incluir as aulas no fechamento.' });
     } finally {
       client.release();
     }
