@@ -677,5 +677,81 @@ test('agenda closing supports selecting specific classes including previous mont
   }
 });
 
+test('agenda supports start and inclusive end dates for monthly, quarterly, and custom plans in past or future months', async () => {
+  const fx = await createAgendaFixture();
+  try {
+    // Reject invalid end date before start date
+    const invalid = await fx.reqJson('/slots', 'POST', {
+      athleteId: 'ath-1',
+      studentName: 'João Silva',
+      weekdays: [1],
+      startTime: '08:00',
+      priceCents: 8000,
+      activeFrom: '2026-12-10',
+      endsOn: '2026-12-01',
+    });
+    assert.equal(invalid.status, 400);
+
+    // 1. Previous month monthly plan: Mon (1) Nov 01 .. Nov 30 (2026-11-30 is Monday!)
+    const novPlan = await fx.reqJson('/slots', 'POST', {
+      athleteId: 'ath-1',
+      studentName: 'João Silva',
+      weekdays: [1],
+      startTime: '08:00',
+      priceCents: 8000,
+      activeFrom: '2026-11-01',
+      endsOn: '2026-11-30',
+    });
+    assert.equal(novPlan.status, 201);
+    assert.equal(novPlan.json.slots[0].activeFrom, '2026-11-01');
+    assert.equal(novPlan.json.slots[0].endsOn, '2026-11-30');
+    assert.equal(novPlan.json.slots[0].archivedOn, '2026-12-01');
+
+    // Week of Nov 30 .. Dec 06 includes Nov 30 Monday, excludes Dec 07 Monday
+    const novEndWeek = await fx.reqJson('/range?start=2026-11-30&end=2026-12-06');
+    assert.equal(novEndWeek.json.events.length, 1);
+    assert.equal(novEndWeek.json.events[0].sessionDate, '2026-11-30');
+
+    const decFirstWeek = await fx.reqJson('/range?start=2026-12-07&end=2026-12-13');
+    assert.equal(decFirstWeek.json.events.length, 0);
+
+    // 2. Future quarterly plan: Fri (5) Jan 01 .. Mar 31 2027
+    const q1Plan = await fx.reqJson('/slots', 'POST', {
+      studentName: 'Plano Trimestral Aluno',
+      weekdays: [5],
+      startTime: '10:00',
+      priceCents: 9000,
+      activeFrom: '2027-01-01',
+      endsOn: '2027-03-31',
+    });
+    assert.equal(q1Plan.status, 201);
+    const janWeek = await fx.reqJson('/range?start=2026-12-28&end=2027-01-03');
+    assert.equal(janWeek.json.events.some((e: any) => e.sessionDate === '2027-01-01'), true);
+
+    const marEndWeek = await fx.reqJson('/range?start=2027-03-22&end=2027-04-04');
+    assert.equal(marEndWeek.json.events.some((e: any) => e.sessionDate === '2027-03-26'), true);
+    assert.equal(marEndWeek.json.events.some((e: any) => e.sessionDate === '2027-04-02'), false);
+
+    // 3. Extend quarterly plan to Apr 30 via student-schedule PUT
+    const updated = await fx.reqJson('/student-schedule', 'PUT', {
+      athleteId: null,
+      studentName: 'Plano Trimestral Aluno',
+      items: [{ slotId: q1Plan.json.slots[0].id, weekday: 5, startTime: '10:00' }],
+      durationMinutes: 60,
+      priceCents: 9000,
+      activeFrom: '2027-01-01',
+      endsOn: '2027-04-30',
+    });
+    assert.equal(updated.status, 200);
+    assert.equal(updated.json.slots[0].endsOn, '2027-04-30');
+
+    const aprWeek = await fx.reqJson('/range?start=2027-03-29&end=2027-04-04');
+    assert.equal(aprWeek.json.events.some((e: any) => e.sessionDate === '2027-04-02'), true);
+  } finally {
+    await fx.close();
+  }
+});
+
+
 
 

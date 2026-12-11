@@ -166,6 +166,9 @@ function resolveScope(req: any) {
 }
 
 function normalizeSlotRow(r: any) {
+  const archivedOn = r.archived_on
+    ? (typeof r.archived_on === 'string' ? r.archived_on.slice(0, 10) : new Date(r.archived_on).toISOString().slice(0, 10))
+    : null;
   return {
     id: r.id,
     athleteId: r.athlete_id || null,
@@ -177,9 +180,8 @@ function normalizeSlotRow(r: any) {
     color: r.color || 'emerald',
     note: r.note || '',
     activeFrom: typeof r.active_from === 'string' ? r.active_from.slice(0, 10) : new Date(r.active_from).toISOString().slice(0, 10),
-    archivedOn: r.archived_on
-      ? (typeof r.archived_on === 'string' ? r.archived_on.slice(0, 10) : new Date(r.archived_on).toISOString().slice(0, 10))
-      : null,
+    archivedOn,
+    endsOn: archivedOn ? addDaysIso(archivedOn, -1) : null,
     pausedFrom: r.paused_from
       ? (typeof r.paused_from === 'string' ? r.paused_from.slice(0, 10) : new Date(r.paused_from).toISOString().slice(0, 10))
       : null,
@@ -446,7 +448,7 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
     const scope = resolveScope(req);
     if (!scope || scope.supervision) return res.status(403).json({ error: 'Sem permissão para alterar a agenda.' });
 
-    const { athleteId, studentName, weekdays, startTime, durationMinutes = 60, priceCents = 0, color = 'emerald', note = '', activeFrom } = req.body || {};
+    const { athleteId, studentName, weekdays, startTime, durationMinutes = 60, priceCents = 0, color = 'emerald', note = '', activeFrom, endsOn } = req.body || {};
     const cleanName = typeof studentName === 'string' ? studentName.trim() : '';
     if (!cleanName || cleanName.length > 150) return res.status(400).json({ error: 'Informe o nome do aluno.' });
     if (!Array.isArray(weekdays) || weekdays.length === 0 || weekdays.length > 7) {
@@ -467,9 +469,20 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
     if (!Number.isSafeInteger(price) || price < 0 || price > 100000000) {
       return res.status(400).json({ error: 'Valor por aula inválido.' });
     }
+    if (activeFrom !== undefined && activeFrom !== null && activeFrom !== '' && !isValidIsoDate(activeFrom)) {
+      return res.status(400).json({ error: 'Data de início inválida.' });
+    }
+    if (endsOn !== undefined && endsOn !== null && endsOn !== '' && !isValidIsoDate(endsOn)) {
+      return res.status(400).json({ error: 'Data de término inválida.' });
+    }
     const cleanColor = typeof color === 'string' && VALID_COLORS.has(color) ? color : 'emerald';
     const cleanNote = typeof note === 'string' ? note.trim().slice(0, 500) : '';
     const startFrom = isValidIsoDate(activeFrom) ? activeFrom : todaySaoPaulo();
+    const cleanEndsOn = isValidIsoDate(endsOn) ? endsOn : null;
+    if (cleanEndsOn && cleanEndsOn < startFrom) {
+      return res.status(400).json({ error: 'A data de término deve ser igual ou posterior à data de início.' });
+    }
+    const archivedOnDate = cleanEndsOn ? addDaysIso(cleanEndsOn, 1) : null;
     const cleanAthleteId = typeof athleteId === 'string' && athleteId.trim() ? athleteId.trim() : null;
 
     const client = await pool.connect();
@@ -489,9 +502,9 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
       for (const wd of cleanWeekdays) {
         const id = randomUUID();
         const r = await client.query(
-          `INSERT INTO lb_agenda.slots(id, organization_id, athlete_id, student_name, weekday, start_time, duration_minutes, price_cents, color, note, active_from, created_by)
-           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::date,$12) RETURNING *`,
-          [id, scope.organizationId, cleanAthleteId, cleanName, wd, startTime, dur, price, cleanColor, cleanNote, startFrom, scope.userId]
+          `INSERT INTO lb_agenda.slots(id, organization_id, athlete_id, student_name, weekday, start_time, duration_minutes, price_cents, color, note, active_from, archived_on, created_by)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::date,$12::date,$13) RETURNING *`,
+          [id, scope.organizationId, cleanAthleteId, cleanName, wd, startTime, dur, price, cleanColor, cleanNote, startFrom, archivedOnDate, scope.userId]
         );
         created.push(normalizeSlotRow(r.rows[0]));
       }
@@ -580,6 +593,8 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
       color = 'emerald',
       note = '',
       effectiveFrom,
+      activeFrom,
+      endsOn,
     } = req.body || {};
 
     const cleanName = typeof studentName === 'string' ? studentName.trim() : '';
@@ -617,9 +632,25 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
     if (!Number.isSafeInteger(price) || price < 0 || price > 100000000) {
       return res.status(400).json({ error: 'Valor por aula inválido.' });
     }
+    if (activeFrom !== undefined && activeFrom !== null && activeFrom !== '' && !isValidIsoDate(activeFrom)) {
+      return res.status(400).json({ error: 'Data de início inválida.' });
+    }
+    if (endsOn !== undefined && endsOn !== null && endsOn !== '' && !isValidIsoDate(endsOn)) {
+      return res.status(400).json({ error: 'Data de término inválida.' });
+    }
+
     const cleanColor = typeof color === 'string' && VALID_COLORS.has(color) ? color : 'emerald';
     const cleanNote = typeof note === 'string' ? note.trim().slice(0, 500) : '';
-    const applyFrom = isValidIsoDate(effectiveFrom) ? effectiveFrom : todaySaoPaulo();
+    const explicitStart = isValidIsoDate(activeFrom) ? activeFrom : null;
+    const applyFrom = explicitStart || (isValidIsoDate(effectiveFrom) ? effectiveFrom : todaySaoPaulo());
+    const hasExplicitEndsOn = endsOn !== undefined;
+    const cleanEndsOn = isValidIsoDate(endsOn) ? endsOn : null;
+    if (cleanEndsOn && cleanEndsOn < applyFrom) {
+      return res.status(400).json({ error: 'A data de término deve ser igual ou posterior à data de início.' });
+    }
+    const archivedOnUpdate = hasExplicitEndsOn ? (cleanEndsOn ? addDaysIso(cleanEndsOn, 1) : null) : undefined;
+    const today = todaySaoPaulo();
+    const passedSlotIds = parsedItems.map((i) => i.slotId).filter((id): id is string => Boolean(id));
     const cleanAthleteId = typeof athleteId === 'string' && athleteId.trim() ? athleteId.trim() : null;
 
     const client = await pool.connect();
@@ -640,17 +671,19 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
       const existingRes = cleanAthleteId
         ? await client.query(
             `SELECT * FROM lb_agenda.slots
-             WHERE organization_id = $1 AND athlete_id = $2 AND archived_on IS NULL
+             WHERE organization_id = $1 AND athlete_id = $2
+               AND (archived_on IS NULL OR archived_on > $3::date OR id = ANY($4::uuid[]))
              ORDER BY weekday ASC, start_time ASC
              FOR UPDATE`,
-            [scope.organizationId, cleanAthleteId]
+            [scope.organizationId, cleanAthleteId, today, passedSlotIds]
           )
         : await client.query(
             `SELECT * FROM lb_agenda.slots
-             WHERE organization_id = $1 AND athlete_id IS NULL AND lower(student_name) = lower($2) AND archived_on IS NULL
+             WHERE organization_id = $1 AND athlete_id IS NULL AND lower(student_name) = lower($2)
+               AND (archived_on IS NULL OR archived_on > $3::date OR id = ANY($4::uuid[]))
              ORDER BY weekday ASC, start_time ASC
              FOR UPDATE`,
-            [scope.organizationId, matchName]
+            [scope.organizationId, matchName, today, passedSlotIds]
           );
 
       const existingRows = existingRes.rows;
@@ -721,6 +754,11 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
 
       // Update matched existing slots in place
       for (const { existing, item } of matchedPairs) {
+        const nextActiveFrom = explicitStart || (typeof existing.active_from === 'string'
+          ? (existing.active_from.slice(0, 10) < applyFrom ? existing.active_from.slice(0, 10) : applyFrom)
+          : applyFrom);
+        const nextArchivedOn = archivedOnUpdate !== undefined ? archivedOnUpdate : existing.archived_on;
+
         const up = await client.query(
           `UPDATE lb_agenda.slots
            SET student_name = $3,
@@ -730,7 +768,8 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
                price_cents = $7,
                color = $8,
                note = $9,
-               active_from = LEAST(active_from, $10::date)
+               active_from = $10::date,
+               archived_on = $11::date
            WHERE id = $1 AND organization_id = $2
            RETURNING *`,
           [
@@ -743,26 +782,28 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
             price,
             cleanColor,
             cleanNote,
-            applyFrom,
+            nextActiveFrom,
+            nextArchivedOn,
           ]
         );
         await client.query(
           `DELETE FROM lb_agenda.sessions
            WHERE organization_id = $1 AND slot_id = $2
-             AND session_date >= $3::date
+             AND (session_date >= $3::date OR ($4::date IS NOT NULL AND session_date >= $4::date))
              AND status = 'scheduled' AND closing_id IS NULL`,
-          [scope.organizationId, existing.id, applyFrom]
+          [scope.organizationId, existing.id, applyFrom, nextArchivedOn]
         );
         resultingSlots.push(normalizeSlotRow(up.rows[0]));
       }
 
       // Create newly added weekdays
+      const createArchivedOn = archivedOnUpdate !== undefined ? archivedOnUpdate : null;
       for (const item of toCreate) {
         const id = randomUUID();
         const ins = await client.query(
-          `INSERT INTO lb_agenda.slots(id, organization_id, athlete_id, student_name, weekday, start_time, duration_minutes, price_cents, color, note, active_from, created_by)
-           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::date,$12) RETURNING *`,
-          [id, scope.organizationId, cleanAthleteId, cleanName, item.weekday, item.startTime, dur, price, cleanColor, cleanNote, applyFrom, scope.userId]
+          `INSERT INTO lb_agenda.slots(id, organization_id, athlete_id, student_name, weekday, start_time, duration_minutes, price_cents, color, note, active_from, archived_on, created_by)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::date,$12::date,$13) RETURNING *`,
+          [id, scope.organizationId, cleanAthleteId, cleanName, item.weekday, item.startTime, dur, price, cleanColor, cleanNote, applyFrom, createArchivedOn, scope.userId]
         );
         resultingSlots.push(normalizeSlotRow(ins.rows[0]));
       }

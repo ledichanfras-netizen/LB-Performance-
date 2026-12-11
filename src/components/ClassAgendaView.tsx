@@ -62,6 +62,7 @@ interface AgendaSlot {
   note: string;
   activeFrom: string;
   archivedOn: string | null;
+  endsOn?: string | null;
   pausedFrom: string | null;
   pausedUntil: string | null;
   pauseReason: string;
@@ -233,6 +234,18 @@ function shiftMonth(ym: string, delta: number): string {
   return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
+function addMonthsMinusOneDayIso(iso: string, months: number): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return '';
+  const [y, m, d] = iso.split('-').map(Number);
+  const targetYear = y + Math.floor((m - 1 + months) / 12);
+  const targetMonth = ((m - 1 + months) % 12) + 1;
+  const daysInTargetMonth = new Date(Date.UTC(targetYear, targetMonth, 0)).getUTCDate();
+  const clampedDay = Math.min(d, daysInTargetMonth);
+  const dt = new Date(Date.UTC(targetYear, targetMonth - 1, clampedDay));
+  dt.setUTCDate(dt.getUTCDate() - 1);
+  return dt.toISOString().slice(0, 10);
+}
+
 function formatMoney(cents: number): string {
   return (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 }
@@ -297,6 +310,9 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
   const [showStudentDropdown, setShowStudentDropdown] = useState<boolean>(false);
   const studentSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [formWeekdays, setFormWeekdays] = useState<number[]>([1, 3, 5]);
+  const [formActiveFrom, setFormActiveFrom] = useState<string>(today);
+  const [formEndsOn, setFormEndsOn] = useState<string>('');
+  const [formPlanPreset, setFormPlanPreset] = useState<'continuous' | 'monthly' | 'quarterly' | 'custom'>('continuous');
   const [formSingleDate, setFormSingleDate] = useState<string>(today);
   const [formStartTime, setFormStartTime] = useState<string>('08:00');
   const [formDuration, setFormDuration] = useState<string>('60');
@@ -337,6 +353,9 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
   const [schedPrice, setSchedPrice] = useState<string>('80,00');
   const [schedColor, setSchedColor] = useState<AgendaColor>('emerald');
   const [schedNote, setSchedNote] = useState<string>('');
+  const [schedActiveFrom, setSchedActiveFrom] = useState<string>(today);
+  const [schedEndsOn, setSchedEndsOn] = useState<string>('');
+  const [schedPlanPreset, setSchedPlanPreset] = useState<'continuous' | 'monthly' | 'quarterly' | 'custom'>('continuous');
 
   // Unlink / Pause Modal (Férias, Viagem ou Tempo Indeterminado)
   const [unlinkTarget, setUnlinkTarget] = useState<{
@@ -526,6 +545,9 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
     setStudentSearchQuery('');
     setShowStudentDropdown(false);
     setFormWeekdays([wd]);
+    setFormActiveFrom(targetDate);
+    setFormEndsOn('');
+    setFormPlanPreset('continuous');
     setFormSingleDate(targetDate);
     setFormStartTime(prefillTime || '08:00');
     setFormDuration('60');
@@ -694,12 +716,29 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
 
     setBusyKey('create');
     try {
+      let targetViewDate = formSingleDate;
       if (createMode === 'recurring') {
         if (formWeekdays.length === 0) {
           toast.error('Selecione pelo menos um dia da semana.');
           setBusyKey(null);
           return;
         }
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(formActiveFrom)) {
+          toast.error('Informe a data de início do treino.');
+          setBusyKey(null);
+          return;
+        }
+        if (formEndsOn && !/^\d{4}-\d{2}-\d{2}$/.test(formEndsOn)) {
+          toast.error('Informe uma data de término válida.');
+          setBusyKey(null);
+          return;
+        }
+        if (formEndsOn && formEndsOn < formActiveFrom) {
+          toast.error('A data de término deve ser igual ou posterior à data de início.');
+          setBusyKey(null);
+          return;
+        }
+        targetViewDate = formActiveFrom;
         await apiFetch('slots', {
           method: 'POST',
           body: JSON.stringify({
@@ -711,10 +750,15 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
             priceCents,
             color: formColor,
             note: formNote,
-            activeFrom: activeRange.start,
+            activeFrom: formActiveFrom,
+            endsOn: formEndsOn || null,
           }),
         });
-        toast.success(`Horário fixo salvo para ${studentName}!`);
+        toast.success(
+          formEndsOn
+            ? `Plano salvo para ${studentName} (${formatBrDate(formActiveFrom)} até ${formatBrDate(formEndsOn)})!`
+            : `Horário fixo salvo para ${studentName} a partir de ${formatBrDate(formActiveFrom)}!`
+        );
       } else {
         await apiFetch('sessions', {
           method: 'POST',
@@ -733,8 +777,14 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
         toast.success(`Aula avulsa adicionada para ${studentName}!`);
       }
       setShowCreateModal(false);
-      await loadRange();
-      loadSummary().catch(() => {});
+      if (viewMode !== 'closing' && (targetViewDate < activeRange.start || targetViewDate > activeRange.end)) {
+        setAnchorDate(targetViewDate);
+        setSelectedDay(targetViewDate);
+        setSelectedMonth(targetViewDate.slice(0, 7));
+      } else {
+        await loadRange();
+        loadSummary().catch(() => {});
+      }
     } catch (err: any) {
       toast.error(err.message || 'Erro ao salvar na agenda.');
     } finally {
@@ -818,7 +868,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
     }
     const matchingActive = allSlots.filter(
       (s) =>
-        !s.archivedOn &&
+        (!s.archivedOn || s.archivedOn > today) &&
         (opts.athleteId
           ? s.athleteId === opts.athleteId
           : !s.athleteId && s.studentName.toLocaleLowerCase('pt-BR') === opts.studentName.toLocaleLowerCase('pt-BR'))
@@ -836,6 +886,8 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
     wds.sort((a, b) => monOrder(a) - monOrder(b));
 
     const primary = sourceSlots[0];
+    const startVal = primary?.activeFrom || (activeRange.start < today ? activeRange.start : today);
+    const endVal = primary?.endsOn || (primary?.archivedOn ? addDaysIso(primary.archivedOn, -1) : '');
     setScheduleTarget({ athleteId: opts.athleteId, studentName: opts.studentName });
     setSchedStudentName(opts.studentName);
     setSchedWeekdays(wds);
@@ -846,6 +898,9 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
     setSchedPrice(formatInputMoney(primary?.priceCents ?? 8000));
     setSchedColor(primary?.color || 'emerald');
     setSchedNote(primary?.note || '');
+    setSchedActiveFrom(startVal);
+    setSchedEndsOn(endVal);
+    setSchedPlanPreset(endVal ? 'custom' : 'continuous');
   };
 
   const handleSaveStudentSchedule = async (e: React.FormEvent) => {
@@ -858,6 +913,14 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
     }
     if (schedWeekdays.length === 0) {
       toast.error('Selecione pelo menos um dia da semana.');
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(schedActiveFrom)) {
+      toast.error('Informe a data de início válida.');
+      return;
+    }
+    if (schedEndsOn && (!/^\d{4}-\d{2}-\d{2}$/.test(schedEndsOn) || schedEndsOn < schedActiveFrom)) {
+      toast.error('A data de término deve ser igual ou posterior à data de início.');
       return;
     }
     const priceCents = parseMoneyToCents(schedPrice);
@@ -885,7 +948,9 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
           priceCents,
           color: schedColor,
           note: schedNote,
-          effectiveFrom: activeRange.start < today ? activeRange.start : today,
+          activeFrom: schedActiveFrom,
+          endsOn: schedEndsOn || null,
+          effectiveFrom: schedActiveFrom,
         }),
       });
       toast.success(`Dias e horários atualizados para ${cleanName}!`);
@@ -940,7 +1005,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
   }) => {
     const matchingActive = allSlots.filter(
       (s) =>
-        !s.archivedOn &&
+        (!s.archivedOn || s.archivedOn > today) &&
         (opts.athleteId
           ? s.athleteId === opts.athleteId
           : !s.athleteId && s.studentName.toLocaleLowerCase('pt-BR') === opts.studentName.toLocaleLowerCase('pt-BR'))
@@ -1420,7 +1485,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
           >
             <Repeat className="w-4 h-4" />
             <span className="hidden sm:inline">Horários Fixos</span>
-            <span className="tabular-nums opacity-75">({slots.filter((s) => !s.archivedOn).length})</span>
+            <span className="tabular-nums opacity-75">({slots.filter((s) => !s.archivedOn || s.archivedOn > today).length})</span>
           </button>
 
           {!readOnly && (
@@ -1441,13 +1506,13 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative flex-1 sm:flex-initial sm:w-64">
-              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 opacity-50" />
+              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 opacity-50 pointer-events-none" />
               <input
                 type="search"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 placeholder="Filtrar aluno na agenda..."
-                className="lb-agenda-input pl-9 w-full"
+                className="lb-agenda-input !pl-9 w-full"
               />
             </div>
 
@@ -2092,7 +2157,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                             setShowStudentDropdown(true);
                           }}
                           placeholder="Digite o início do nome para buscar..."
-                          className="lb-agenda-input w-full pl-9 pr-9"
+                          className="lb-agenda-input !pl-9 !pr-9 w-full"
                           autoComplete="off"
                         />
                         {studentSearchQuery && (
@@ -2175,30 +2240,123 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
 
                   {/* Days or Single Date */}
                   {createMode === 'recurring' ? (
-                    <div className="space-y-2">
-                      <label className="text-xs font-bold uppercase tracking-wider opacity-80 block">
-                        Dias da semana
-                      </label>
-                      <div className="grid grid-cols-7 gap-1.5">
-                        {WEEKDAY_LABELS_MON_FIRST.map((w) => {
-                          const active = formWeekdays.includes(w.weekday);
-                          return (
-                            <button
-                              key={w.weekday}
-                              type="button"
-                              onClick={() =>
-                                setFormWeekdays((prev) =>
-                                  prev.includes(w.weekday)
-                                    ? prev.filter((x) => x !== w.weekday)
-                                    : [...prev, w.weekday]
-                                )
-                              }
-                              className={`lb-agenda-daychip ${active ? 'is-active' : ''}`}
-                            >
-                              {w.short}
-                            </button>
-                          );
-                        })}
+                    <div className="space-y-3">
+                      <div className="space-y-2">
+                        <label className="text-xs font-bold uppercase tracking-wider opacity-80 block">
+                          Dias da semana
+                        </label>
+                        <div className="grid grid-cols-7 gap-1.5">
+                          {WEEKDAY_LABELS_MON_FIRST.map((w) => {
+                            const active = formWeekdays.includes(w.weekday);
+                            return (
+                              <button
+                                key={w.weekday}
+                                type="button"
+                                onClick={() =>
+                                  setFormWeekdays((prev) =>
+                                    prev.includes(w.weekday)
+                                      ? prev.filter((x) => x !== w.weekday)
+                                      : [...prev, w.weekday]
+                                  )
+                                }
+                                className={`lb-agenda-daychip ${active ? 'is-active' : ''}`}
+                              >
+                                {w.short}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Plan / Date Window (Início e Término) */}
+                      <div className="p-3 rounded-xl border lb-agenda-divider space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-bold uppercase tracking-wider opacity-80">
+                            Período do plano / treino
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {(
+                              [
+                                { id: 'continuous', label: 'Contínuo' },
+                                { id: 'monthly', label: 'Mensal' },
+                                { id: 'quarterly', label: 'Trimestral' },
+                              ] as const
+                            ).map((preset) => (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                onClick={() => {
+                                  setFormPlanPreset(preset.id);
+                                  if (preset.id === 'continuous') {
+                                    setFormEndsOn('');
+                                  } else if (preset.id === 'monthly') {
+                                    setFormEndsOn(addMonthsMinusOneDayIso(formActiveFrom, 1));
+                                  } else if (preset.id === 'quarterly') {
+                                    setFormEndsOn(addMonthsMinusOneDayIso(formActiveFrom, 3));
+                                  }
+                                }}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                                  formPlanPreset === preset.id
+                                    ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                                    : 'lb-agenda-divider opacity-80 hover:opacity-100'
+                                }`}
+                              >
+                                {preset.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="grid sm:grid-cols-2 gap-3">
+                          <label className="block space-y-1">
+                            <span className="text-xs font-bold opacity-80">Data de início</span>
+                            <BrazilianDateInput
+                              value={formActiveFrom}
+                              onChange={(val) => {
+                                setFormActiveFrom(val);
+                                if (val && formPlanPreset === 'monthly') {
+                                  setFormEndsOn(addMonthsMinusOneDayIso(val, 1));
+                                } else if (val && formPlanPreset === 'quarterly') {
+                                  setFormEndsOn(addMonthsMinusOneDayIso(val, 3));
+                                }
+                              }}
+                              className="lb-agenda-input w-full"
+                              required
+                            />
+                          </label>
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold opacity-80">Data de término (opcional)</span>
+                              {formEndsOn && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setFormEndsOn('');
+                                    setFormPlanPreset('continuous');
+                                  }}
+                                  className="text-[11px] font-bold text-emerald-400 hover:underline"
+                                >
+                                  Sem término
+                                </button>
+                              )}
+                            </div>
+                            <BrazilianDateInput
+                              value={formEndsOn}
+                              min={formActiveFrom || undefined}
+                              onChange={(val) => {
+                                setFormEndsOn(val);
+                                setFormPlanPreset(val ? 'custom' : 'continuous');
+                              }}
+                              className="lb-agenda-input w-full"
+                            />
+                          </div>
+                        </div>
+
+                        <p className="text-[11px] opacity-75">
+                          {formEndsOn
+                            ? `As aulas serão geradas de ${formatBrDate(formActiveFrom)} até ${formatBrDate(formEndsOn)}.`
+                            : `As aulas começam em ${formatBrDate(formActiveFrom)} e se repetem toda semana sem data de término.`}
+                        </p>
                       </div>
                     </div>
                   ) : (
@@ -2596,9 +2754,11 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
 
               <div className="lb-agenda-modal-body space-y-5">
                 {(() => {
-                  const activeSlots = allSlots.filter((s) => !s.archivedOn && !(s.pausedFrom && s.pausedUntil && s.pausedUntil >= today));
+                  const activeSlots = allSlots.filter(
+                    (s) => (!s.archivedOn || s.archivedOn > today) && !(s.pausedFrom && s.pausedUntil && s.pausedUntil >= today)
+                  );
                   const pausedOrUnlinked = allSlots.filter(
-                    (s) => Boolean(s.archivedOn) || Boolean(s.pausedFrom && s.pausedUntil && s.pausedUntil >= today)
+                    (s) => Boolean(s.archivedOn && s.archivedOn <= today) || Boolean(s.pausedFrom && s.pausedUntil && s.pausedUntil >= today)
                   );
 
                   // Group active slots by student so coach can edit all days/hours of a student in 1 click
@@ -2648,6 +2808,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                             const scheduleSummary = g.slots
                               .map((sl) => `${shortDayMap[sl.weekday]} ${sl.startTime}`)
                               .join(' · ');
+                            const endIso = primary.endsOn || (primary.archivedOn ? addDaysIso(primary.archivedOn, -1) : null);
                             return (
                               <div
                                 key={g.athleteId ? `ath:${g.athleteId}` : `name:${g.studentName}`}
@@ -2662,6 +2823,12 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                                     <span className="tabular-nums font-bold">{formatMoney(primary.priceCents)}</span>/aula · {primary.durationMinutes}m
                                     {primary.note ? ` · ${primary.note}` : ''}
                                   </p>
+                                  {(endIso || primary.activeFrom > today) && (
+                                    <p className="text-[11px] font-semibold text-amber-400 mt-0.5 tabular-nums">
+                                      Período: {formatBrDate(primary.activeFrom)}
+                                      {endIso ? ` até ${formatBrDate(endIso)}` : ' em diante'}
+                                    </p>
+                                  )}
                                 </div>
                                 {!readOnly && (
                                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -2850,6 +3017,91 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                           </button>
                         );
                       })}
+                    </div>
+                  </div>
+
+                  {/* Plan / Date Window (Início e Término) */}
+                  <div className="p-3 rounded-xl border lb-agenda-divider space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold uppercase tracking-wider opacity-80">
+                        Período do plano / treino
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {(
+                          [
+                            { id: 'continuous', label: 'Contínuo' },
+                            { id: 'monthly', label: 'Mensal' },
+                            { id: 'quarterly', label: 'Trimestral' },
+                          ] as const
+                        ).map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => {
+                              setSchedPlanPreset(preset.id);
+                              if (preset.id === 'continuous') {
+                                setSchedEndsOn('');
+                              } else if (preset.id === 'monthly') {
+                                setSchedEndsOn(addMonthsMinusOneDayIso(schedActiveFrom, 1));
+                              } else if (preset.id === 'quarterly') {
+                                setSchedEndsOn(addMonthsMinusOneDayIso(schedActiveFrom, 3));
+                              }
+                            }}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                              schedPlanPreset === preset.id
+                                ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                                : 'lb-agenda-divider opacity-80 hover:opacity-100'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="grid sm:grid-cols-2 gap-3">
+                      <label className="block space-y-1">
+                        <span className="text-xs font-bold opacity-80">Data de início</span>
+                        <BrazilianDateInput
+                          value={schedActiveFrom}
+                          onChange={(val) => {
+                            setSchedActiveFrom(val);
+                            if (val && schedPlanPreset === 'monthly') {
+                              setSchedEndsOn(addMonthsMinusOneDayIso(val, 1));
+                            } else if (val && schedPlanPreset === 'quarterly') {
+                              setSchedEndsOn(addMonthsMinusOneDayIso(val, 3));
+                            }
+                          }}
+                          className="lb-agenda-input w-full"
+                          required
+                        />
+                      </label>
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold opacity-80">Data de término (opcional)</span>
+                          {schedEndsOn && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSchedEndsOn('');
+                                setSchedPlanPreset('continuous');
+                              }}
+                              className="text-[11px] font-bold text-emerald-400 hover:underline"
+                            >
+                              Sem término
+                            </button>
+                          )}
+                        </div>
+                        <BrazilianDateInput
+                          value={schedEndsOn}
+                          min={schedActiveFrom || undefined}
+                          onChange={(val) => {
+                            setSchedEndsOn(val);
+                            setSchedPlanPreset(val ? 'custom' : 'continuous');
+                          }}
+                          className="lb-agenda-input w-full"
+                        />
+                      </div>
                     </div>
                   </div>
 
