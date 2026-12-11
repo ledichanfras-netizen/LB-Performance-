@@ -752,6 +752,93 @@ test('agenda supports start and inclusive end dates for monthly, quarterly, and 
   }
 });
 
+test('agenda financial-feed exposes closings, unclosed sessions, void updates, and enforces role/org scoping', async () => {
+  const fx = await createAgendaFixture();
+  try {
+    const currentMonth = new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' }).slice(0, 7);
+    const d1 = `${currentMonth}-02`;
+    const d2 = `${currentMonth}-05`;
+
+    const s1 = await fx.reqJson('/sessions', 'POST', {
+      studentName: 'Aluno Presencial Feed',
+      sessionDate: d1,
+      startTime: '09:00',
+      durationMinutes: 60,
+      priceCents: 11000,
+      status: 'completed',
+    });
+    const s2 = await fx.reqJson('/sessions', 'POST', {
+      studentName: 'Aluno Presencial Feed',
+      sessionDate: d2,
+      startTime: '09:00',
+      durationMinutes: 60,
+      priceCents: 11000,
+      status: 'completed',
+    });
+    assert.equal(s1.status, 201);
+    assert.equal(s2.status, 201);
+
+    // Before closing: both sessions appear in openSessions and totalOpenCents
+    const beforeFeed = await fx.reqJson('/financial-feed');
+    assert.equal(beforeFeed.status, 200);
+    assert.equal(beforeFeed.json.closings.length, 0);
+    assert.equal(beforeFeed.json.openSessions.length, 2);
+    assert.equal(beforeFeed.json.totals.totalOpenCount, 2);
+    assert.equal(beforeFeed.json.totals.totalOpenCents, 22000);
+    assert.equal(beforeFeed.json.totals.currentMonthReceivedCents, 0);
+
+    // Close 1 session paid in currentMonth
+    const closed = await fx.reqJson('/close-month', 'POST', {
+      month: currentMonth,
+      studentKey: 'name:aluno presencial feed',
+      studentName: 'Aluno Presencial Feed',
+      sessionIds: [s1.json.session.id],
+      amountCents: 11000,
+      method: 'pix',
+      paidOn: d1,
+      note: 'Primeira aula fechada',
+    });
+    assert.equal(closed.status, 201);
+
+    const midFeed = await fx.reqJson('/financial-feed');
+    assert.equal(midFeed.status, 200);
+    assert.equal(midFeed.json.closings.length, 1);
+    assert.equal(midFeed.json.closings[0].sessionsCount, 1);
+    assert.equal(midFeed.json.closings[0].amountCents, 11000);
+    assert.deepEqual(midFeed.json.closings[0].sessionDates, [d1]);
+    assert.equal(midFeed.json.openSessions.length, 1);
+    assert.equal(midFeed.json.openSessions[0].id, s2.json.session.id);
+    assert.equal(midFeed.json.totals.totalOpenCents, 11000);
+    assert.equal(midFeed.json.totals.currentMonthReceivedCents, 11000);
+
+    // Void closing -> returns to openSessions and currentMonthReceivedCents resets to 0
+    const voided = await fx.reqJson(`/closings/${closed.json.closingId}/void`, 'POST', {});
+    assert.equal(voided.status, 200);
+
+    const afterVoidFeed = await fx.reqJson('/financial-feed');
+    assert.equal(afterVoidFeed.status, 200);
+    assert.equal(afterVoidFeed.json.closings.length, 0);
+    assert.equal(afterVoidFeed.json.openSessions.length, 2);
+    assert.equal(afterVoidFeed.json.totals.totalOpenCents, 22000);
+    assert.equal(afterVoidFeed.json.totals.currentMonthReceivedCents, 0);
+
+    // Athlete role cannot access financial-feed
+    fx.setUser({ id: 'ath-1', role: 'athlete', organizationId: fx.orgA });
+    const athRes = await fx.reqJson('/financial-feed');
+    assert.equal(athRes.status, 403);
+
+    // Another organization's coach cannot see orgA openSessions or closings
+    fx.setUser({ id: 'coach-b', role: 'coach', organizationId: fx.orgB });
+    const orgBRes = await fx.reqJson('/financial-feed');
+    assert.equal(orgBRes.status, 200);
+    assert.equal(orgBRes.json.closings.length, 0);
+    assert.equal(orgBRes.json.openSessions.length, 0);
+    assert.equal(orgBRes.json.totals.totalOpenCents, 0);
+  } finally {
+    await fx.close();
+  }
+});
+
 
 
 

@@ -282,10 +282,20 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
   onOpenBilling,
 }) => {
   const today = useMemo(() => todayIsoSaoPaulo(), []);
-  const [viewMode, setViewMode] = useState<'week' | 'month' | 'closing'>('week');
-  const [anchorDate, setAnchorDate] = useState<string>(today);
-  const [selectedDay, setSelectedDay] = useState<string>(today);
-  const [selectedMonth, setSelectedMonth] = useState<string>(today.slice(0, 7));
+  const initialQuery = useMemo((): { tab: 'week' | 'month' | 'closing'; month: string } => {
+    if (typeof window === 'undefined') return { tab: 'week', month: today.slice(0, 7) };
+    const sp = new URLSearchParams(window.location.search);
+    const tabParam = sp.get('agendaTab');
+    const monthParam = sp.get('month');
+    const validTab: 'week' | 'month' | 'closing' =
+      tabParam === 'closing' || tabParam === 'month' || tabParam === 'week' ? tabParam : 'week';
+    const validMonth = monthParam && /^\d{4}-\d{2}$/.test(monthParam) ? monthParam : today.slice(0, 7);
+    return { tab: validTab, month: validMonth };
+  }, [today]);
+  const [viewMode, setViewMode] = useState<'week' | 'month' | 'closing'>(initialQuery.tab);
+  const [anchorDate, setAnchorDate] = useState<string>(initialQuery.month === today.slice(0, 7) ? today : `${initialQuery.month}-01`);
+  const [selectedDay, setSelectedDay] = useState<string>(initialQuery.month === today.slice(0, 7) ? today : `${initialQuery.month}-01`);
+  const [selectedMonth, setSelectedMonth] = useState<string>(initialQuery.month);
 
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'scheduled' | 'completed' | 'missed'>('all');

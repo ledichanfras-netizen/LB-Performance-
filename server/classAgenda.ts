@@ -1651,5 +1651,124 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
     }
   });
 
+  // GET /api/agenda/financial-feed — integrated financial summary & receipts for Billing ("Mensalidades e recebimentos")
+  router.get('/financial-feed', async (req: any, res) => {
+    const scope = resolveScope(req);
+    if (!scope) return res.status(403).json({ error: 'Acesso exclusivo do treinador.' });
+
+    const today = todaySaoPaulo();
+    const currentMonth = today.slice(0, 7);
+    const currentMonthStart = `${currentMonth}-01`;
+
+    try {
+      const [closingsRes, openSessionsRes, totalsRes] = await Promise.all([
+        pool.query(
+          `SELECT id, month, student_key, athlete_id, student_name, sessions_count, amount_cents, method,
+                  paid_on::text AS paid_on, note, created_at
+           FROM lb_agenda.closings
+           WHERE organization_id = $1 AND voided_at IS NULL
+           ORDER BY paid_on DESC, created_at DESC
+           LIMIT 500`,
+          [scope.organizationId]
+        ),
+        pool.query(
+          `SELECT id, athlete_id, student_name, session_date::text AS session_date, start_time,
+                  duration_minutes, price_cents, note
+           FROM lb_agenda.sessions
+           WHERE organization_id = $1
+             AND status = 'completed'
+             AND closing_id IS NULL
+           ORDER BY session_date ASC, start_time ASC
+           LIMIT 2000`,
+          [scope.organizationId]
+        ),
+        pool.query(
+          `SELECT
+             COALESCE((
+               SELECT sum(amount_cents)
+               FROM lb_agenda.closings
+               WHERE organization_id = $1
+                 AND voided_at IS NULL
+                 AND paid_on >= $2::date
+                 AND paid_on < ($2::date + interval '1 month')::date
+             ), 0)::bigint AS current_month_received_cents,
+             COALESCE((
+               SELECT sum(price_cents)
+               FROM lb_agenda.sessions
+               WHERE organization_id = $1
+                 AND status = 'completed'
+                 AND closing_id IS NULL
+             ), 0)::bigint AS total_open_cents,
+             COALESCE((
+               SELECT count(*)
+               FROM lb_agenda.sessions
+               WHERE organization_id = $1
+                 AND status = 'completed'
+                 AND closing_id IS NULL
+             ), 0)::integer AS total_open_count`,
+          [scope.organizationId, currentMonthStart]
+        ),
+      ]);
+
+      const closingIds = closingsRes.rows.map((r: any) => r.id);
+      const sessionDatesByClosing = new Map<string, string[]>();
+      if (closingIds.length > 0) {
+        const closedSessionsRes = await pool.query(
+          `SELECT closing_id, session_date::text AS session_date
+           FROM lb_agenda.sessions
+           WHERE organization_id = $1 AND closing_id = ANY($2::uuid[])
+           ORDER BY session_date ASC, start_time ASC`,
+          [scope.organizationId, closingIds]
+        );
+        for (const r of closedSessionsRes.rows) {
+          const arr = sessionDatesByClosing.get(r.closing_id) || [];
+          arr.push(String(r.session_date).slice(0, 10));
+          sessionDatesByClosing.set(r.closing_id, arr);
+        }
+      }
+
+      const closings = closingsRes.rows.map((c: any) => ({
+        id: c.id,
+        month: c.month,
+        studentKey: c.student_key,
+        athleteId: c.athlete_id || null,
+        studentName: c.student_name,
+        sessionsCount: Number(c.sessions_count || 0),
+        amountCents: Number(c.amount_cents || 0),
+        method: c.method || 'pix',
+        paidOn: String(c.paid_on).slice(0, 10),
+        note: c.note || '',
+        sessionDates: sessionDatesByClosing.get(c.id) || [],
+      }));
+
+      const openSessions = openSessionsRes.rows.map((s: any) => ({
+        id: s.id,
+        studentKey: makeStudentKey(s.athlete_id || null, s.student_name),
+        athleteId: s.athlete_id || null,
+        studentName: s.student_name,
+        sessionDate: String(s.session_date).slice(0, 10),
+        startTime: s.start_time,
+        durationMinutes: Number(s.duration_minutes || 60),
+        priceCents: Number(s.price_cents || 0),
+        note: s.note || '',
+      }));
+
+      const totalsRow = totalsRes.rows[0] || {};
+      res.json({
+        currentMonth,
+        totals: {
+          currentMonthReceivedCents: Number(totalsRow.current_month_received_cents || 0),
+          totalOpenCents: Number(totalsRow.total_open_cents || 0),
+          totalOpenCount: Number(totalsRow.total_open_count || 0),
+        },
+        closings,
+        openSessions,
+      });
+    } catch (err: any) {
+      console.error('[Agenda] financial-feed error:', err?.message || err);
+      res.status(503).json({ error: 'Não foi possível carregar os fechamentos da agenda.' });
+    }
+  });
+
   return router;
 }

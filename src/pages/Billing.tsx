@@ -11,8 +11,42 @@ type CancelModalState =
   | { type: 'entry' | 'plan' | 'subscription'; id: string; title: string; subtitle: string; description: string }
   | { type: 'invoice'; id: string; title: string; subtitle: string; description: string };
 
+type AgendaClosingItem = {
+  id: string;
+  month: string;
+  studentKey: string;
+  athleteId: string | null;
+  studentName: string;
+  sessionsCount: number;
+  amountCents: number;
+  method: string;
+  paidOn: string;
+  note: string;
+  sessionDates: string[];
+};
+type AgendaOpenSessionItem = {
+  id: string;
+  studentKey: string;
+  athleteId: string | null;
+  studentName: string;
+  sessionDate: string;
+  startTime: string;
+  durationMinutes: number;
+  priceCents: number;
+  note: string;
+};
+type AgendaFinancialFeed = {
+  currentMonth: string;
+  totals: {
+    currentMonthReceivedCents: number;
+    totalOpenCents: number;
+    totalOpenCount: number;
+  };
+  closings: AgendaClosingItem[];
+  openSessions: AgendaOpenSessionItem[];
+};
 const labels: Record<string,string> = { active:'Ativo', grace:'Em tolerância', expired:'Vencido', pending:'Aguardando liberação', suspended:'Suspenso' };
-const methodLabels: Record<string,string> = { pix:'Pix', cash:'Dinheiro', transfer:'Transferência', payment_link:'Link de pagamento', courtesy:'Cortesia', trial:'Teste' };
+const methodLabels: Record<string,string> = { pix:'Pix', cash:'Dinheiro', transfer:'Transferência', card:'Cartão', payment_link:'Link de pagamento', courtesy:'Cortesia', trial:'Teste' };
 const monthNames = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
 const formatMonthLabel = (ym:string) => {
   if(ym==='all') return 'Todos os meses';
@@ -86,7 +120,7 @@ export default function Billing({ user }: { user: UserWithPlan }) {
   const [managingSub,setManagingSub]=useState<Subscription|null>(null);
   const [cancelModal,setCancelModal]=useState<CancelModalState|null>(null);
   const [cancelReason,setCancelReason]=useState('');
-  const [agendaSummary,setAgendaSummary]=useState<{totals:{totalCompletedClasses:number;totalMissedClasses:number;totalPendingMark:number;totalOpenCents:number;totalClosedCents:number}}|null>(null);
+  const [agendaFeed,setAgendaFeed]=useState<AgendaFinancialFeed|null>(null);
 
   const location=useLocation();
   useEffect(()=>{if(data && location.hash)document.getElementById(location.hash==="#planos"?"pacotes":location.hash.slice(1))?.scrollIntoView({block:"start"});},[data,location.hash]);
@@ -109,6 +143,7 @@ export default function Billing({ user }: { user: UserWithPlan }) {
   const [newPeriod,setNewPeriod]=useState<Subscription|null>(null);
   const [selectedMonth,setSelectedMonth]=useState(()=>todayStr.slice(0,7));
   const [monthAudience,setMonthAudience]=useState<'all'|'athlete'|'coach'>('all');
+  const [monthOrigin,setMonthOrigin]=useState<'all'|'agenda'|'billing'>('all');
   const [monthStatus,setMonthStatus]=useState<'all'|'paid'|'pending'>('all');
   const [monthSort,setMonthSort]=useState<'date_desc'|'name_asc'|'amount_desc'>('date_desc');
   const [message,setMessage]=useState('');
@@ -203,15 +238,21 @@ export default function Billing({ user }: { user: UserWithPlan }) {
     const response=await fetch(`/api/billing/${path}`,{headers:{Authorization:`Bearer ${user.token}`, 'Content-Type':'application/json'},method:body?'POST':'GET',body:body?JSON.stringify(body):undefined,cache:'no-store'});
     const result=await response.json(); if(!response.ok) throw Error(result.error || 'Falha ao carregar'); return result;
   };
-  const load=async()=>{const [overview,entries,charges,totals]=await Promise.all([request('overview'),request('entries'),request('invoices'),request('invoices/summary')]);setData(overview);setHistory(entries);setInvoices(charges);setSummary(totals);};
+  const load=async()=>{
+    const [overview,entries,charges,totals,agendaData]=await Promise.all([
+      request('overview'),
+      request('entries'),
+      request('invoices'),
+      request('invoices/summary'),
+      fetch('/api/agenda/financial-feed',{headers:{Authorization:`Bearer ${user.token}`},cache:'no-store'}).then(r=>r.ok?r.json():null).catch(()=>null),
+    ]);
+    setData(overview);
+    setHistory(entries);
+    setInvoices(charges);
+    setSummary(totals);
+    setAgendaFeed(overview?.admin && agendaData ? agendaData : null);
+  };
   useEffect(()=>{load().catch(e=>setError(e.message));},[user.token]);
-  useEffect(()=>{
-    const monthParam=selectedMonth==='all'?todayStr.slice(0,7):selectedMonth;
-    fetch(`/api/agenda/summary?month=${monthParam}`,{headers:{Authorization:`Bearer ${user.token}`},cache:'no-store'})
-      .then(r=>r.ok?r.json():null)
-      .then(d=>{if(d?.totals)setAgendaSummary(d);})
-      .catch(()=>{});
-  },[user.token,selectedMonth,todayStr]);
   const saveSimpleMembership=async(body:any)=>{
     setBusy(true);setError('');setMessage('');
     try{await request('simple',body);await load();setShowSetup(false);setNewPeriod(null);setMessage(body.received?'Plano e recebimento registrados.':'Plano salvo. A cobrança está disponível em Cobranças e recebimentos.');return true;}
@@ -289,28 +330,74 @@ export default function Billing({ user }: { user: UserWithPlan }) {
       if(i.due_on&&String(i.due_on).length>=7)set.add(String(i.due_on).slice(0,7));
       if(i.paid_on&&String(i.paid_on).length>=7)set.add(String(i.paid_on).slice(0,7));
     });
+    agendaFeed?.closings.forEach(c=>{
+      if(c.paidOn&&c.paidOn.length>=7)set.add(c.paidOn.slice(0,7));
+      if(c.month&&c.month.length===7)set.add(c.month);
+    });
+    agendaFeed?.openSessions.forEach(s=>{
+      if(s.sessionDate&&s.sessionDate.length>=7)set.add(s.sessionDate.slice(0,7));
+    });
     return Array.from(set).sort().reverse();
-  },[history,invoices,todayStr]);
+  },[history,invoices,agendaFeed,todayStr]);
 
   const normalizedSearch=search.toLocaleLowerCase('pt-BR').trim();
   const activeEntries=useMemo(()=>history.filter(e=>!e.voided_at),[history]);
-  const monthPaidEntries=useMemo(()=>{
-    const list=activeEntries.filter(e=>{
+
+  type UnifiedPaidItem =
+    | { kindType: 'billing'; id: string; username: string; audience: 'athlete' | 'coach'; paidDate: string; amountCents: number; entry: any }
+    | { kindType: 'agenda'; id: string; username: string; audience: 'athlete'; paidDate: string; amountCents: number; closing: AgendaClosingItem };
+
+  const monthBillingPaidEntries=useMemo(()=>{
+    if(monthOrigin==='agenda')return [];
+    return activeEntries.filter(e=>{
       const d=entryDateIso(e);
-      const aud=e.audience||subAudienceMap.get(e.subscription_id)||'athlete';
+      const aud=(e.audience||subAudienceMap.get(e.subscription_id)||'athlete') as 'athlete'|'coach';
       if(selectedMonth!=='all'&&(!d||!d.startsWith(selectedMonth)))return false;
       if(monthAudience!=='all'&&aud!==monthAudience)return false;
       if(normalizedSearch&&!String(e.username||'').toLocaleLowerCase('pt-BR').includes(normalizedSearch))return false;
       return true;
     });
-    return [...list].sort((a,b)=>{
-      if(monthSort==='name_asc')return String(a.username||'').localeCompare(String(b.username||''),'pt-BR');
-      if(monthSort==='amount_desc')return Number(b.amount_cents||0)-Number(a.amount_cents||0);
-      return entryDateIso(b).localeCompare(entryDateIso(a));
+  },[activeEntries,selectedMonth,monthAudience,monthOrigin,normalizedSearch,subAudienceMap]);
+
+  const monthAgendaClosings=useMemo(()=>{
+    if(!agendaFeed || monthOrigin==='billing' || monthAudience==='coach')return [];
+    return agendaFeed.closings.filter(c=>{
+      if(selectedMonth!=='all'&&(!c.paidOn||!c.paidOn.startsWith(selectedMonth)))return false;
+      if(normalizedSearch&&!c.studentName.toLocaleLowerCase('pt-BR').includes(normalizedSearch))return false;
+      return true;
     });
-  },[activeEntries,selectedMonth,monthAudience,normalizedSearch,monthSort,subAudienceMap]);
+  },[agendaFeed,selectedMonth,monthAudience,monthOrigin,normalizedSearch]);
+
+  const monthUnifiedPaidItems=useMemo(()=>{
+    const items: UnifiedPaidItem[]=[
+      ...monthBillingPaidEntries.map(e=>({
+        kindType:'billing' as const,
+        id:`b:${e.id}`,
+        username:String(e.username||''),
+        audience:((e.audience||subAudienceMap.get(e.subscription_id)||'athlete')==='coach'?'coach':'athlete') as 'athlete'|'coach',
+        paidDate:entryDateIso(e),
+        amountCents:Number(e.amount_cents||0),
+        entry:e,
+      })),
+      ...monthAgendaClosings.map(c=>({
+        kindType:'agenda' as const,
+        id:`a:${c.id}`,
+        username:c.studentName,
+        audience:'athlete' as const,
+        paidDate:c.paidOn,
+        amountCents:Number(c.amountCents||0),
+        closing:c,
+      })),
+    ];
+    return items.sort((a,b)=>{
+      if(monthSort==='name_asc')return a.username.localeCompare(b.username,'pt-BR');
+      if(monthSort==='amount_desc')return b.amountCents-a.amountCents;
+      return b.paidDate.localeCompare(a.paidDate);
+    });
+  },[monthBillingPaidEntries,monthAgendaClosings,monthSort,subAudienceMap]);
 
   const monthPendingInvoices=useMemo(()=>{
+    if(monthOrigin==='agenda')return [];
     return invoices.filter(i=>{
       if(i.status!=='pending')return false;
       const aud=subAudienceMap.get(i.subscription_id)||'athlete';
@@ -323,29 +410,99 @@ export default function Billing({ user }: { user: UserWithPlan }) {
       }
       return true;
     });
-  },[invoices,selectedMonth,monthAudience,normalizedSearch,subAudienceMap]);
+  },[invoices,selectedMonth,monthAudience,monthOrigin,normalizedSearch,subAudienceMap]);
+
+  type AgendaOpenGroup = {
+    groupKey: string;
+    studentKey: string;
+    studentName: string;
+    month: string;
+    sessionsCount: number;
+    amountCents: number;
+    dates: string[];
+  };
+
+  const monthAgendaOpenGroups=useMemo(()=>{
+    if(!agendaFeed || monthOrigin==='billing' || monthAudience==='coach')return [];
+    const map=new Map<string,AgendaOpenGroup>();
+    for(const s of agendaFeed.openSessions){
+      const sMonth=s.sessionDate.slice(0,7);
+      if(selectedMonth!=='all'&&sMonth!==selectedMonth)continue;
+      if(normalizedSearch&&!s.studentName.toLocaleLowerCase('pt-BR').includes(normalizedSearch))continue;
+      const gKey=selectedMonth==='all'?`${s.studentKey}::all`:`${s.studentKey}::${sMonth}`;
+      const existing=map.get(gKey);
+      if(existing){
+        existing.sessionsCount+=1;
+        existing.amountCents+=s.priceCents;
+        existing.dates.push(s.sessionDate);
+      }else{
+        map.set(gKey,{
+          groupKey:gKey,
+          studentKey:s.studentKey,
+          studentName:s.studentName,
+          month:sMonth,
+          sessionsCount:1,
+          amountCents:s.priceCents,
+          dates:[s.sessionDate],
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a,b)=>b.amountCents-a.amountCents||a.studentName.localeCompare(b.studentName,'pt-BR'));
+  },[agendaFeed,selectedMonth,monthAudience,monthOrigin,normalizedSearch]);
+
+  const otherMonthsAgendaOpenSummary=useMemo(()=>{
+    if(!agendaFeed || selectedMonth==='all' || monthOrigin==='billing' || monthAudience==='coach')return {count:0,cents:0};
+    let count=0, cents=0;
+    for(const s of agendaFeed.openSessions){
+      if(s.sessionDate.slice(0,7)!==selectedMonth){
+        if(!normalizedSearch || s.studentName.toLocaleLowerCase('pt-BR').includes(normalizedSearch)){
+          count+=1;
+          cents+=s.priceCents;
+        }
+      }
+    }
+    return {count,cents};
+  },[agendaFeed,selectedMonth,monthAudience,monthOrigin,normalizedSearch]);
 
   const paidEntriesAllForMonth=useMemo(()=>activeEntries.filter(e=>{
     const d=entryDateIso(e);
     return selectedMonth==='all'||(d&&d.startsWith(selectedMonth));
   }),[activeEntries,selectedMonth]);
 
-  const monthPaidTotal=monthPaidEntries.filter(e=>e.kind!=='grant').reduce((acc,e)=>acc+Number(e.amount_cents||0),0);
-  const monthAthletesEntries=monthPaidEntries.filter(e=>(e.audience||subAudienceMap.get(e.subscription_id)||'athlete')==='athlete');
-  const monthCoachesEntries=monthPaidEntries.filter(e=>(e.audience||subAudienceMap.get(e.subscription_id)||'athlete')==='coach');
-  const monthAthletesTotal=monthAthletesEntries.filter(e=>e.kind!=='grant').reduce((acc,e)=>acc+Number(e.amount_cents||0),0);
-  const monthCoachesTotal=monthCoachesEntries.filter(e=>e.kind!=='grant').reduce((acc,e)=>acc+Number(e.amount_cents||0),0);
-  const monthPendingTotal=monthPendingInvoices.reduce((acc,i)=>acc+Number(i.amount_cents||0),0);
+  const monthMensalidadesPaidTotal=monthBillingPaidEntries.filter(e=>e.kind!=='grant').reduce((acc,e)=>acc+Number(e.amount_cents||0),0);
+  const monthAgendaPaidTotal=monthAgendaClosings.reduce((acc,c)=>acc+Number(c.amountCents||0),0);
+  const monthPaidTotal=monthMensalidadesPaidTotal+monthAgendaPaidTotal;
+
+  const monthAthletesUnified=monthUnifiedPaidItems.filter(item=>item.audience==='athlete');
+  const monthCoachesUnified=monthUnifiedPaidItems.filter(item=>item.audience==='coach');
+  const monthAthletesMensalidadesTotal=monthBillingPaidEntries.filter(e=>(e.audience||subAudienceMap.get(e.subscription_id)||'athlete')==='athlete'&&e.kind!=='grant').reduce((acc,e)=>acc+Number(e.amount_cents||0),0);
+  const monthAthletesTotal=monthAthletesMensalidadesTotal+monthAgendaPaidTotal;
+  const monthCoachesTotal=monthBillingPaidEntries.filter(e=>(e.audience||subAudienceMap.get(e.subscription_id)||'athlete')==='coach'&&e.kind!=='grant').reduce((acc,e)=>acc+Number(e.amount_cents||0),0);
+
+  const monthPendingInvoicesTotal=monthPendingInvoices.reduce((acc,i)=>acc+Number(i.amount_cents||0),0);
+  const monthAgendaOpenTotal=monthAgendaOpenGroups.reduce((acc,g)=>acc+g.amountCents,0);
+  const monthPendingTotal=monthPendingInvoicesTotal+monthAgendaOpenTotal;
   const voidedEntries=useMemo(()=>history.filter(e=>Boolean(e.voided_at)&&(selectedMonth==='all'||entryDateIso(e).startsWith(selectedMonth))),[history,selectedMonth]);
+
+  const activeAgendaMonth=selectedMonth==='all'?todayStr.slice(0,7):selectedMonth;
+  const activeAgendaMonthClosedCents=useMemo(()=>agendaFeed?agendaFeed.closings.filter(c=>c.paidOn.startsWith(activeAgendaMonth)).reduce((acc,c)=>acc+c.amountCents,0):0,[agendaFeed,activeAgendaMonth]);
+  const activeAgendaMonthOpenCents=useMemo(()=>agendaFeed?agendaFeed.openSessions.filter(s=>s.sessionDate.startsWith(activeAgendaMonth)).reduce((acc,s)=>acc+s.priceCents,0):0,[agendaFeed,activeAgendaMonth]);
+  const activeAgendaMonthOpenCount=useMemo(()=>agendaFeed?agendaFeed.openSessions.filter(s=>s.sessionDate.startsWith(activeAgendaMonth)).length:0,[agendaFeed,activeAgendaMonth]);
+
+  const combinedGlobalReceived=Number(summary.received)+Number(agendaFeed?.totals.currentMonthReceivedCents||0);
+  const combinedGlobalPending=Number(summary.pending)+Number(agendaFeed?.totals.totalOpenCents||0);
 
   const renderEntryCard=(e:any)=>{
     const aud=e.audience||subAudienceMap.get(e.subscription_id)||'athlete';
     const planLabel=e.plan_name||subPlanMap.get(e.subscription_id)||'';
     const paidDateStr=entryDateIso(e);
-    return <article key={e.id} className="border border-slate-600 rounded-xl p-4 space-y-2">
+    return <article key={`b:${e.id}`} className="border border-slate-600 rounded-xl p-4 space-y-2">
       <div className="billing-toolbar">
         <div>
-          <h4 className="text-lg font-bold">{e.username} <span className="text-sm font-normal opacity-80">· {aud==='coach'?'Treinador':'Atleta'}</span></h4>
+          <div className="flex flex-wrap items-center gap-2">
+            <h4 className="text-lg font-bold">{e.username}</h4>
+            <span className="text-xs font-bold px-2 py-0.5 rounded bg-slate-700 text-slate-100">Mensalidade · {aud==='coach'?'Treinador':'Atleta'}</span>
+          </div>
           {planLabel&&<p className="text-sm opacity-80">{planLabel}</p>}
         </div>
         <strong className="text-lg">{money(e.amount_cents)}</strong>
@@ -359,20 +516,53 @@ export default function Billing({ user }: { user: UserWithPlan }) {
     </article>;
   };
 
+  const renderAgendaClosingCard=(c:AgendaClosingItem)=>{
+    const shortDates=c.sessionDates.slice(0,6).map(d=>day(d).slice(0,5)).join(', ');
+    const moreDatesCount=Math.max(0,c.sessionDates.length-6);
+    return <article key={`a:${c.id}`} className="border border-emerald-700/70 rounded-xl p-4 space-y-2">
+      <div className="billing-toolbar">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <h4 className="text-lg font-bold">{c.studentName}</h4>
+            <span className="text-xs font-bold px-2 py-0.5 rounded bg-emerald-900/70 text-emerald-200 border border-emerald-600/60">Agenda · {c.sessionsCount} aula(s)</span>
+          </div>
+          <p className="text-sm opacity-80">Fechamento presencial · Ref. {formatMonthLabel(c.month)}</p>
+        </div>
+        <strong className="text-lg">{money(c.amountCents)}</strong>
+      </div>
+      <p className="text-sm"><strong>Pago em: {day(c.paidOn)}</strong> · {methodLabels[c.method]||c.method}{shortDates?` · Aulas: ${shortDates}${moreDatesCount>0?` (+${moreDatesCount})`:''}`:''}</p>
+      {c.note&&<p className="text-sm opacity-80">{c.note}</p>}
+      <div className="flex flex-wrap gap-4 pt-1">
+        <Link to={`/hub?tab=agenda&agendaTab=closing&month=${c.month}`} className="text-green-300 font-bold">Ver / ajustar na Agenda</Link>
+      </div>
+    </article>;
+  };
+
+  const renderUnifiedPaidItem=(item:UnifiedPaidItem)=>item.kindType==='agenda'?renderAgendaClosingCard(item.closing):renderEntryCard(item.entry);
+
   return <main className="min-h-screen billing-page bg-slate-950 text-slate-100 p-4 sm:p-6 space-y-6"><Link to="/configuracoes" className="text-green-400">← Configurações</Link>
     <h1 className="text-3xl font-bold">{data?.admin?'Mensalidades e recebimentos':'Minha assinatura'}</h1>
-    <p>Organize pacotes sem valor fixo obrigatório, defina início, vencimento e data real do recebimento, e acompanhe os pagamentos por mês, atleta e treinador.</p>
+    <p>Acompanhe em um só lugar os fechamentos de aulas da Agenda (presencial) e os planos de alunos online e treinadores.</p>
     {message && <p role="status" className="billing-success">{message}</p>}
     {data?.admin && !data.enforcementEnabled && <p className="bg-amber-100 text-amber-950 p-4 rounded-xl">Fase de implantação: o bloqueio automático por vencimento e limite de atletas está desativado. As assinaturas registram as condições comerciais, sem interromper os acessos atuais.</p>}
     {error && !hasOpenModal && <p role="alert" className="billing-alert">{error}</p>}
     {!data && !error && <p>Carregando…</p>}
     {data?.admin && <>
     <section className="billing-summary" aria-label="Resumo financeiro">
-      <div><span>Recebido no mês</span><strong>{money(Number(summary.received))}</strong></div>
-      <div><span>A receber</span><strong>{money(Number(summary.pending))}</strong></div>
-      <div><span>Cobranças vencidas</span><strong>{summary.overdue}</strong></div>
+      <div>
+        <div><span>Recebido no mês (Total)</span><span className="block text-xs opacity-80">Mensalidades: {money(Number(summary.received))} · Agenda: {money(Number(agendaFeed?.totals.currentMonthReceivedCents||0))}</span></div>
+        <strong>{money(combinedGlobalReceived)}</strong>
+      </div>
+      <div>
+        <div><span>A receber (Total)</span><span className="block text-xs opacity-80">Mensalidades: {money(Number(summary.pending))} · Agenda: {money(Number(agendaFeed?.totals.totalOpenCents||0))} ({agendaFeed?.totals.totalOpenCount||0} aula(s))</span></div>
+        <strong>{money(combinedGlobalPending)}</strong>
+      </div>
+      <div>
+        <div><span>Cobranças vencidas</span><span className="block text-xs opacity-80">Em Mensalidades</span></div>
+        <strong>{summary.overdue}</strong>
+      </div>
     </section>
-    <section className="billing-toolbar"><div><h2 className="text-xl font-bold">Planos e liberação</h2><p>Cadastre o aluno no plano com datas separadas de início, vencimento e recebimento.</p></div><button type="button" className="billing-primary" onClick={openSetup}>Cadastrar mensalidade</button></section>
+    <section className="billing-toolbar"><div><h2 className="text-xl font-bold">Planos e liberação (Online e Treinadores)</h2><p>Cadastre alunos online ou treinadores com início, vencimento e recebimento independentes.</p></div><button type="button" className="billing-primary" onClick={openSetup}>Cadastrar mensalidade</button></section>
     </>}
 
     {/* ATALHO INTEGRADO PARA A AGENDA DE AULAS (BANCO DE DADOS) */}
@@ -380,18 +570,18 @@ export default function Billing({ user }: { user: UserWithPlan }) {
       <section className="bg-slate-800 p-5 rounded-xl space-y-3">
         <div className="billing-toolbar">
           <div>
-            <h2 className="text-xl font-bold">Agenda de Aulas & Fechamento por Aula</h2>
+            <h2 className="text-xl font-bold">Agenda de Aulas & Fechamento Presencial</h2>
             <p className="text-sm opacity-80">
-              Controle os horários semanais, dê OK / Não dada na Agenda e feche o mês sincronizado entre celular, tablet e computador.
+              Os fechamentos feitos na Agenda entram automaticamente nos recebimentos e no saldo a receber abaixo.
             </p>
-            {agendaSummary && (
+            {agendaFeed && (
               <p className="text-sm mt-2 text-green-300 font-bold">
-                Neste mês: {agendaSummary.totals.totalCompletedClasses} aula(s) OK · {agendaSummary.totals.totalMissedClasses} não dada(s) · Em aberto: {money(agendaSummary.totals.totalOpenCents)} · Fechado: {money(agendaSummary.totals.totalClosedCents)}
+                Em {formatMonthLabel(activeAgendaMonth)}: Fechado na Agenda {money(activeAgendaMonthClosedCents)} · Aulas OK em aberto: {money(activeAgendaMonthOpenCents)} ({activeAgendaMonthOpenCount} aula(s))
               </p>
             )}
           </div>
-          <Link to="/hub?tab=agenda" className="billing-primary">
-            Abrir Agenda de Aulas
+          <Link to={`/hub?tab=agenda&agendaTab=closing&month=${activeAgendaMonth}`} className="billing-primary inline-flex items-center justify-center">
+            Abrir Fechamento da Agenda
           </Link>
         </div>
       </section>
@@ -420,8 +610,8 @@ export default function Billing({ user }: { user: UserWithPlan }) {
     <section id="pagamentos" className="bg-slate-800 p-5 rounded-xl space-y-5 scroll-mt-4">
       <div className="billing-toolbar">
         <div>
-          <h2 className="text-xl font-bold">Pagamentos do mês</h2>
-          <p className="text-sm opacity-80">Veja quem pagou, quando pagou e quem está pendente — organizado por mês, atleta e treinador.</p>
+          <h2 className="text-xl font-bold">Pagamentos do mês (Agenda + Mensalidades)</h2>
+          <p className="text-sm opacity-80">Visão integrada de quem pagou e quem está em aberto — presencial pela Agenda, online e treinadores por Mensalidades.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" className="billing-secondary" onClick={()=>setSelectedMonth(m=>m==='all'?todayStr.slice(0,7):shiftMonth(m,-1))}>◀ Mês anterior</button>
@@ -433,12 +623,19 @@ export default function Billing({ user }: { user: UserWithPlan }) {
         </div>
       </div>
 
-      <div className="grid sm:grid-cols-3 gap-3">
+      <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <label className="block text-sm">Perfil
           <select value={monthAudience} onChange={e=>setMonthAudience(e.target.value as any)} className="billing-field w-full">
             <option value="all">Atletas e Treinadores</option>
             <option value="athlete">Somente Atletas</option>
             <option value="coach">Somente Treinadores</option>
+          </select>
+        </label>
+        <label className="block text-sm">Origem
+          <select value={monthOrigin} onChange={e=>setMonthOrigin(e.target.value as any)} className="billing-field w-full">
+            <option value="all">Todas (Agenda + Mensalidades)</option>
+            <option value="agenda">Somente Agenda (Presencial)</option>
+            <option value="billing">Somente Mensalidades (Online e Treinadores)</option>
           </select>
         </label>
         <label className="block text-sm">Situação no mês
@@ -458,49 +655,94 @@ export default function Billing({ user }: { user: UserWithPlan }) {
       </div>
 
       <div className="billing-summary" aria-label="Resumo do mês selecionado">
-        <div><span>Recebido ({formatMonthLabel(selectedMonth)})</span><strong>{money(monthPaidTotal)}</strong><span className="text-xs opacity-80">{monthPaidEntries.length} lançamento(s)</span></div>
-        <div><span>Por perfil no mês</span><strong>{money(monthAthletesTotal + monthCoachesTotal)}</strong><span className="text-xs opacity-80">Atletas: {money(monthAthletesTotal)} ({monthAthletesEntries.length}) · Treinadores: {money(monthCoachesTotal)} ({monthCoachesEntries.length})</span></div>
-        <div><span>Em aberto ({formatMonthLabel(selectedMonth)})</span><strong>{money(monthPendingTotal)}</strong><span className="text-xs opacity-80">{monthPendingInvoices.length} cobrança(s) pendente(s)</span></div>
+        <div>
+          <div><span>Recebido ({formatMonthLabel(selectedMonth)})</span><span className="block text-xs opacity-80">{monthUnifiedPaidItems.length} lançamento(s) · Mensalidades: {money(monthMensalidadesPaidTotal)} · Agenda: {money(monthAgendaPaidTotal)}</span></div>
+          <strong>{money(monthPaidTotal)}</strong>
+        </div>
+        <div>
+          <div><span>Por perfil no mês</span><span className="block text-xs opacity-80">Atletas: {money(monthAthletesTotal)} ({monthAthletesUnified.length}) · Treinadores: {money(monthCoachesTotal)} ({monthCoachesUnified.length})</span></div>
+          <strong>{money(monthAthletesTotal + monthCoachesTotal)}</strong>
+        </div>
+        <div>
+          <div><span>Em aberto ({formatMonthLabel(selectedMonth)})</span><span className="block text-xs opacity-80">Mensalidades: {money(monthPendingInvoicesTotal)} · Agenda: {money(monthAgendaOpenTotal)}</span></div>
+          <strong>{money(monthPendingTotal)}</strong>
+        </div>
       </div>
 
       {monthStatus!=='pending' && <div className="space-y-4">
-        <h3 className="text-lg font-bold">Quem pagou · {formatMonthLabel(selectedMonth)} ({monthPaidEntries.length})</h3>
-        {!monthPaidEntries.length && <p className="text-sm opacity-80">Nenhum pagamento registrado para os filtros selecionados.</p>}
-        {monthAudience==='all' && monthAthletesEntries.length>0 && <div className="space-y-2">
-          <h4 className="font-bold text-green-300">Atletas ({monthAthletesEntries.length} · {money(monthAthletesTotal)})</h4>
-          <div className="space-y-2">{monthAthletesEntries.map(renderEntryCard)}</div>
+        <h3 className="text-lg font-bold">Quem pagou · {formatMonthLabel(selectedMonth)} ({monthUnifiedPaidItems.length})</h3>
+        {!monthUnifiedPaidItems.length && <p className="text-sm opacity-80">Nenhum pagamento ou fechamento registrado para os filtros selecionados.</p>}
+        {monthAudience==='all' && monthAthletesUnified.length>0 && <div className="space-y-2">
+          <h4 className="font-bold text-green-300">Atletas ({monthAthletesUnified.length} · {money(monthAthletesTotal)}) — Mensalidades: {money(monthAthletesMensalidadesTotal)} · Agenda: {money(monthAgendaPaidTotal)}</h4>
+          <div className="space-y-2">{monthAthletesUnified.map(renderUnifiedPaidItem)}</div>
         </div>}
-        {monthAudience==='all' && monthCoachesEntries.length>0 && <div className="space-y-2">
-          <h4 className="font-bold text-green-300">Treinadores ({monthCoachesEntries.length} · {money(monthCoachesTotal)})</h4>
-          <div className="space-y-2">{monthCoachesEntries.map(renderEntryCard)}</div>
+        {monthAudience==='all' && monthCoachesUnified.length>0 && <div className="space-y-2">
+          <h4 className="font-bold text-green-300">Treinadores ({monthCoachesUnified.length} · {money(monthCoachesTotal)})</h4>
+          <div className="space-y-2">{monthCoachesUnified.map(renderUnifiedPaidItem)}</div>
         </div>}
-        {monthAudience!=='all' && <div className="space-y-2">{monthPaidEntries.map(renderEntryCard)}</div>}
+        {monthAudience!=='all' && <div className="space-y-2">{monthUnifiedPaidItems.map(renderUnifiedPaidItem)}</div>}
       </div>}
 
       {monthStatus!=='paid' && data?.admin && <div className="space-y-3 pt-2 border-t border-slate-600">
-        <h3 className="text-lg font-bold">Em aberto / pendentes · {formatMonthLabel(selectedMonth)} ({monthPendingInvoices.length})</h3>
-        {!monthPendingInvoices.length && <p className="text-sm opacity-80">Nenhuma cobrança pendente neste período.</p>}
-        {monthPendingInvoices.map(i=>{
-          const aud=subAudienceMap.get(i.subscription_id)||'athlete';
-          return <article key={i.id} className="border border-slate-600 rounded-xl p-4 space-y-2">
-            <div className="billing-toolbar">
-              <div>
-                <h4 className="text-lg font-bold">{i.username} <span className="text-sm font-normal opacity-80">· {aud==='coach'?'Treinador':'Atleta'}</span></h4>
-                <p className="text-sm opacity-80">{i.plan_name}</p>
+        <h3 className="text-lg font-bold">Em aberto / pendentes · {formatMonthLabel(selectedMonth)} ({monthPendingInvoices.length + monthAgendaOpenGroups.length})</h3>
+        {!monthPendingInvoices.length && !monthAgendaOpenGroups.length && <p className="text-sm opacity-80">Nenhuma cobrança pendente ou aula em aberto neste período.</p>}
+
+        {monthAgendaOpenGroups.length>0 && <div className="space-y-2">
+          <h4 className="font-bold text-amber-300">Aulas realizadas na Agenda sem fechamento ({monthAgendaOpenGroups.length} aluno(s) · {money(monthAgendaOpenTotal)})</h4>
+          {monthAgendaOpenGroups.map(g=>{
+            const shortDates=g.dates.slice(0,6).map(d=>day(d).slice(0,5)).join(', ');
+            const moreCount=Math.max(0,g.dates.length-6);
+            return <article key={g.groupKey} className="border border-amber-600/60 rounded-xl p-4 space-y-2">
+              <div className="billing-toolbar">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h4 className="text-lg font-bold">{g.studentName}</h4>
+                    <span className="text-xs font-bold px-2 py-0.5 rounded bg-amber-900/60 text-amber-200 border border-amber-600/60">Agenda · {g.sessionsCount} aula(s) OK em aberto</span>
+                  </div>
+                  <p className="text-sm opacity-80">Datas: {shortDates}{moreCount>0?` (+${moreCount})`:''}</p>
+                </div>
+                <strong className="text-lg">{money(g.amountCents)}</strong>
               </div>
-              <strong className="text-lg">{money(i.amount_cents)}</strong>
-            </div>
-            <p className="text-sm">Início: {day(i.period_start)} · <strong>Vencimento: {day(i.period_end)}</strong> · {i.due_on<today()?'Vencida':'Pendente'}</p>
-            <div className="billing-actions">
-              <button type="button" disabled={busy} className="billing-primary" onClick={()=>openReceiving(i)}>Registrar recebimento</button>
-              <button type="button" disabled={busy} className="billing-secondary" onClick={()=>openCancelModal({type:'invoice',id:i.id,title:`Cancelar cobrança de ${i.username}`,subtitle:`${i.plan_name} · ${money(i.amount_cents)}`,description:'A cobrança será marcada como cancelada e sairá das pendências em aberto.'})}>Cancelar cobrança</button>
-            </div>
-          </article>;
-        })}
+              <div className="billing-actions">
+                <Link to={`/hub?tab=agenda&agendaTab=closing&month=${g.month}`} className="billing-primary inline-flex items-center justify-center">Fechar na Agenda</Link>
+              </div>
+            </article>;
+          })}
+        </div>}
+
+        {otherMonthsAgendaOpenSummary.count>0 && (
+          <p className="text-xs text-amber-200 bg-amber-950/50 border border-amber-700/60 rounded-lg p-3">
+            Há também {otherMonthsAgendaOpenSummary.count} aula(s) OK em aberto na Agenda em outros meses ({money(otherMonthsAgendaOpenSummary.cents)}). Selecione “Todos os meses” acima ou <Link to={`/hub?tab=agenda&agendaTab=closing&month=${activeAgendaMonth}`} className="underline font-bold">abra o Fechamento da Agenda</Link> para incluir no fechamento.
+          </p>
+        )}
+
+        {monthPendingInvoices.length>0 && <div className="space-y-2">
+          {monthAgendaOpenGroups.length>0 && <h4 className="font-bold text-slate-200 pt-1">Cobranças pendentes de Mensalidades ({monthPendingInvoices.length} · {money(monthPendingInvoicesTotal)})</h4>}
+          {monthPendingInvoices.map(i=>{
+            const aud=subAudienceMap.get(i.subscription_id)||'athlete';
+            return <article key={i.id} className="border border-slate-600 rounded-xl p-4 space-y-2">
+              <div className="billing-toolbar">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h4 className="text-lg font-bold">{i.username}</h4>
+                    <span className="text-xs font-bold px-2 py-0.5 rounded bg-slate-700 text-slate-100">Mensalidade · {aud==='coach'?'Treinador':'Atleta'}</span>
+                  </div>
+                  <p className="text-sm opacity-80">{i.plan_name}</p>
+                </div>
+                <strong className="text-lg">{money(i.amount_cents)}</strong>
+              </div>
+              <p className="text-sm">Início: {day(i.period_start)} · <strong>Vencimento: {day(i.period_end)}</strong> · {i.due_on<today()?'Vencida':'Pendente'}</p>
+              <div className="billing-actions">
+                <button type="button" disabled={busy} className="billing-primary" onClick={()=>openReceiving(i)}>Registrar recebimento</button>
+                <button type="button" disabled={busy} className="billing-secondary" onClick={()=>openCancelModal({type:'invoice',id:i.id,title:`Cancelar cobrança de ${i.username}`,subtitle:`${i.plan_name} · ${money(i.amount_cents)}`,description:'A cobrança será marcada como cancelada e sairá das pendências em aberto.'})}>Cancelar cobrança</button>
+              </div>
+            </article>;
+          })}
+        </div>}
       </div>}
 
       {voidedEntries.length>0 && <details className="pt-2 border-t border-slate-600"><summary className="cursor-pointer text-sm font-bold opacity-80">Lançamentos cancelados no período ({voidedEntries.length})</summary><div className="space-y-2 pt-3">{voidedEntries.map(e=><div key={e.id} className="text-sm opacity-75 border border-slate-700 rounded-lg p-3">CANCELADO · {e.username} · {money(e.amount_cents)} · {day(entryDateIso(e))} · {methodLabels[e.method]||e.method} · {e.reason}</div>)}</div></details>}
-      {paidEntriesAllForMonth.length===0&&monthPendingInvoices.length===0&&selectedMonth!=='all'&&<p className="text-xs opacity-70">Dica: use os botões de mês acima para navegar entre meses anteriores ou futuros.</p>}
+      {paidEntriesAllForMonth.length===0&&monthAgendaClosings.length===0&&monthPendingInvoices.length===0&&monthAgendaOpenGroups.length===0&&selectedMonth!=='all'&&<p className="text-xs opacity-70">Dica: use os botões de mês acima para navegar entre meses anteriores ou futuros.</p>}
     </section>
 
     {data?.admin && showSetup && (
