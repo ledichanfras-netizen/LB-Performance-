@@ -731,11 +731,20 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
   const handleSaveEventEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingEvent || readOnly) return;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(editSessionDate)) {
+      toast.error('Informe uma data válida.');
+      return;
+    }
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(editTime)) {
+      toast.error('Informe o horário no formato HH:MM.');
+      return;
+    }
     const priceCents = parseMoneyToCents(editPrice);
     if (priceCents === null) {
       toast.error('Valor inválido.');
       return;
     }
+    const dateChanged = editSessionDate !== editingEvent.sessionDate;
     setBusyKey('edit-event');
     try {
       await apiFetch('mark', {
@@ -743,7 +752,8 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
         body: JSON.stringify({
           sessionId: editingEvent.id,
           slotId: editingEvent.slotId,
-          sessionDate: editingEvent.isRecurring ? editingEvent.sessionDate : editSessionDate,
+          sessionDate: editingEvent.sessionDate,
+          newSessionDate: editSessionDate,
           status: editingEvent.status,
           startTime: editTime,
           durationMinutes: Number(editDuration) || 60,
@@ -757,7 +767,11 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
             : {}),
         }),
       });
-      toast.success('Aula atualizada!');
+      toast.success(
+        dateChanged
+          ? `Aula movida para ${formatBrDate(editSessionDate)} às ${editTime}!`
+          : 'Aula atualizada!'
+      );
       setEditingEvent(null);
       await loadRange();
       loadSummary().catch(() => {});
@@ -2210,11 +2224,11 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
 
                   {editingEvent.isRecurring && !readOnly && (
                     <p className="text-xs font-bold opacity-75">
-                      Ou edite apenas esta aula de {formatBrDate(editingEvent.sessionDate)}:
+                      Ou edite data, horário ou detalhes apenas desta aula de {formatBrDate(editingEvent.sessionDate)}:
                     </p>
                   )}
 
-                  {!editingEvent.isRecurring && (
+                  <div className="space-y-1">
                     <label className="block space-y-1">
                       <span className="text-xs font-bold uppercase tracking-wider opacity-80">Data da aula</span>
                       <BrazilianDateInput
@@ -2225,13 +2239,22 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                         required
                       />
                     </label>
-                  )}
+                    {editingEvent.isRecurring &&
+                      editSessionDate &&
+                      editSessionDate !== editingEvent.sessionDate && (
+                        <p className="text-[11px] font-semibold text-emerald-400">
+                          Apenas esta aula de {formatBrDate(editingEvent.sessionDate)} será movida para{' '}
+                          {formatBrDate(editSessionDate)}. Os outros dias fixos da semana não mudam.
+                        </p>
+                      )}
+                  </div>
 
                   <div className="grid grid-cols-3 gap-2.5">
                     <label className="block space-y-1">
                       <span className="text-xs font-bold uppercase tracking-wider opacity-80">Horário</span>
                       <input
                         type="time"
+                        step={60}
                         value={editTime}
                         onChange={(e) => setEditTime(e.target.value)}
                         disabled={Boolean(editingEvent.closingId) || readOnly}

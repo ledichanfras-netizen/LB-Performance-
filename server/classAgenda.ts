@@ -964,18 +964,38 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
     }
   });
 
-  // POST /api/agenda/mark — 1-click OK / Não dada / Pendente / Cancelar
+  // POST /api/agenda/mark — 1-click OK / Não dada / Pendente / Cancelar / Remarcar data e hora
   router.post('/mark', async (req: any, res) => {
     const scope = resolveScope(req);
     if (!scope || scope.supervision) return res.status(403).json({ error: 'Sem permissão para alterar a agenda.' });
 
-    const { sessionId, slotId, sessionDate, status, startTime, durationMinutes, priceCents, note, absenceActor, absenceReason } = req.body || {};
+    const { sessionId, slotId, sessionDate, newSessionDate, status, startTime, durationMinutes, priceCents, note, absenceActor, absenceReason } = req.body || {};
     if (typeof status !== 'string' || !VALID_STATUSES.has(status)) {
       return res.status(400).json({ error: 'Status da aula inválido.' });
     }
     if (!isValidIsoDate(sessionDate)) {
       return res.status(400).json({ error: 'Data da aula inválida.' });
     }
+    if (newSessionDate !== undefined && newSessionDate !== null && newSessionDate !== '' && !isValidIsoDate(newSessionDate)) {
+      return res.status(400).json({ error: 'Nova data da aula inválida.' });
+    }
+    if (startTime !== undefined && startTime !== null && (typeof startTime !== 'string' || !VALID_TIME_RE.test(startTime))) {
+      return res.status(400).json({ error: 'Informe o horário no formato HH:MM.' });
+    }
+    if (durationMinutes !== undefined && durationMinutes !== null) {
+      const parsedDur = Number(durationMinutes);
+      if (!Number.isInteger(parsedDur) || parsedDur < 15 || parsedDur > 480) {
+        return res.status(400).json({ error: 'Duração deve estar entre 15 e 480 minutos.' });
+      }
+    }
+    if (priceCents !== undefined && priceCents !== null) {
+      const parsedPrice = Number(priceCents);
+      if (!Number.isSafeInteger(parsedPrice) || parsedPrice < 0 || parsedPrice > 100000000) {
+        return res.status(400).json({ error: 'Valor por aula inválido.' });
+      }
+    }
+
+    const targetDate = isValidIsoDate(newSessionDate) ? newSessionDate : sessionDate;
 
     const resolveAbsenceActor = (fallback: string): '' | 'student' | 'coach' => {
       if (status !== 'missed') return '';
@@ -1016,11 +1036,40 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
         }
 
         const effectiveStart = typeof startTime === 'string' && VALID_TIME_RE.test(startTime) ? startTime : (existing.rows[0]?.start_time || slot.start_time);
-        const effectiveDur = durationMinutes !== undefined && Number.isInteger(Number(durationMinutes)) ? Number(durationMinutes) : Number(existing.rows[0]?.duration_minutes || slot.duration_minutes);
-        const effectivePrice = priceCents !== undefined && Number.isSafeInteger(Number(priceCents)) && Number(priceCents) >= 0 ? Number(priceCents) : Number(existing.rows[0]?.price_cents ?? slot.price_cents);
+        const effectiveDur = durationMinutes !== undefined && durationMinutes !== null && Number.isInteger(Number(durationMinutes))
+          ? Number(durationMinutes)
+          : Number(existing.rows[0]?.duration_minutes || slot.duration_minutes);
+        const effectivePrice = priceCents !== undefined && priceCents !== null && Number.isSafeInteger(Number(priceCents)) && Number(priceCents) >= 0
+          ? Number(priceCents)
+          : Number(existing.rows[0]?.price_cents ?? slot.price_cents);
         const effectiveNote = note !== undefined ? String(note).trim().slice(0, 500) : (existing.rows[0]?.note ?? slot.note ?? '');
         const effectiveActor = resolveAbsenceActor(existing.rows[0]?.absence_actor || '');
         const effectiveReason = resolveAbsenceReason(existing.rows[0]?.absence_reason || '');
+
+        if (targetDate !== sessionDate) {
+          // Suppress the original recurring occurrence on sessionDate so materializeRange will not recreate it,
+          // while leaving all other weeks of the recurring slot untouched.
+          const originStart = existing.rows[0]?.start_time || slot.start_time;
+          const originDur = Number(existing.rows[0]?.duration_minutes || slot.duration_minutes);
+          const originPrice = Number(existing.rows[0]?.price_cents ?? slot.price_cents);
+          await client.query(
+            `INSERT INTO lb_agenda.sessions(id, organization_id, slot_id, athlete_id, student_name, session_date, start_time, duration_minutes, price_cents, color, status, note, absence_actor, absence_reason, updated_by, updated_at)
+             VALUES($1,$2,$3,$4,$5,$6::date,$7,$8,$9,$10,'cancelled',$11,'','',$12,now())
+             ON CONFLICT (slot_id, session_date) WHERE slot_id IS NOT NULL
+             DO UPDATE SET status = 'cancelled', absence_actor = '', absence_reason = '',
+               updated_by = EXCLUDED.updated_by, updated_at = now()`,
+            [randomUUID(), scope.organizationId, slotId, slot.athlete_id, slot.student_name, sessionDate, originStart, originDur, originPrice, slot.color, existing.rows[0]?.note ?? slot.note ?? '', scope.userId]
+          );
+
+          const moved = await client.query(
+            `INSERT INTO lb_agenda.sessions(id, organization_id, slot_id, athlete_id, student_name, session_date, start_time, duration_minutes, price_cents, color, status, note, absence_actor, absence_reason, updated_by, updated_at)
+             VALUES($1,$2,NULL,$3,$4,$5::date,$6,$7,$8,$9,$10,$11,$12,$13,$14,now())
+             RETURNING *`,
+            [randomUUID(), scope.organizationId, slot.athlete_id, slot.student_name, targetDate, effectiveStart, effectiveDur, effectivePrice, slot.color, status, effectiveNote, effectiveActor, effectiveReason, scope.userId]
+          );
+          await client.query('COMMIT');
+          return res.json({ session: normalizeSessionRow(moved.rows[0]), movedFromDate: sessionDate });
+        }
 
         const upserted = await client.query(
           `INSERT INTO lb_agenda.sessions(id, organization_id, slot_id, athlete_id, student_name, session_date, start_time, duration_minutes, price_cents, color, status, note, absence_actor, absence_reason, updated_by, updated_at)
@@ -1055,8 +1104,8 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
 
       const row = existing.rows[0];
       const effectiveStart = typeof startTime === 'string' && VALID_TIME_RE.test(startTime) ? startTime : row.start_time;
-      const effectiveDur = durationMinutes !== undefined && Number.isInteger(Number(durationMinutes)) ? Number(durationMinutes) : row.duration_minutes;
-      const effectivePrice = priceCents !== undefined && Number.isSafeInteger(Number(priceCents)) && Number(priceCents) >= 0 ? Number(priceCents) : row.price_cents;
+      const effectiveDur = durationMinutes !== undefined && durationMinutes !== null && Number.isInteger(Number(durationMinutes)) ? Number(durationMinutes) : row.duration_minutes;
+      const effectivePrice = priceCents !== undefined && priceCents !== null && Number.isSafeInteger(Number(priceCents)) && Number(priceCents) >= 0 ? Number(priceCents) : row.price_cents;
       const effectiveNote = note !== undefined ? String(note).trim().slice(0, 500) : row.note;
       const effectiveActor = resolveAbsenceActor(row.absence_actor || '');
       const effectiveReason = resolveAbsenceReason(row.absence_reason || '');
@@ -1066,7 +1115,7 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
          SET status = $3, start_time = $4, duration_minutes = $5, price_cents = $6, note = $7, session_date = $8::date,
              absence_actor = $9, absence_reason = $10, updated_by = $11, updated_at = now()
          WHERE id = $1 AND organization_id = $2 RETURNING *`,
-        [sessionId, scope.organizationId, status, effectiveStart, effectiveDur, effectivePrice, effectiveNote, sessionDate, effectiveActor, effectiveReason, scope.userId]
+        [sessionId, scope.organizationId, status, effectiveStart, effectiveDur, effectivePrice, effectiveNote, targetDate, effectiveActor, effectiveReason, scope.userId]
       );
       await client.query('COMMIT');
       res.json({ session: normalizeSessionRow(updated.rows[0]) });

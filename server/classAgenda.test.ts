@@ -446,3 +446,114 @@ test('agenda supports bulk editing student training days and hours while preserv
   }
 });
 
+test('agenda supports rescheduling a single recurring class occurrence date and exact time without altering other weeks', async () => {
+  const fx = await createAgendaFixture();
+  try {
+    // Thursday (4) recurring slot at 17:00, R$ 75,00
+    const created = await fx.reqJson('/slots', 'POST', {
+      athleteId: 'ath-1',
+      studentName: 'Pietro Zaniratto',
+      weekdays: [4],
+      startTime: '17:00',
+      durationMinutes: 60,
+      priceCents: 7500,
+      activeFrom: '2026-12-01',
+    });
+    assert.equal(created.status, 201);
+    const thuSlot = created.json.slots[0];
+
+    // 1. Move materialized Thu 2026-12-10 17:00 -> Fri 2026-12-11 10:15
+    const moved = await fx.reqJson('/mark', 'POST', {
+      sessionId: null,
+      slotId: thuSlot.id,
+      sessionDate: '2026-12-10',
+      newSessionDate: '2026-12-11',
+      status: 'scheduled',
+      startTime: '10:15',
+      durationMinutes: 60,
+      priceCents: 7500,
+      note: 'Troca pontual',
+    });
+    assert.equal(moved.status, 200);
+    assert.equal(moved.json.session.sessionDate, '2026-12-11');
+    assert.equal(moved.json.session.startTime, '10:15');
+    assert.equal(moved.json.session.slotId, null);
+
+    // Original Thu 10/12 must NOT reappear; Fri 11/12 10:15 appears; next week Thu 17/12 17:00 stays intact
+    const weekDec7 = await fx.reqJson('/range?start=2026-12-07&end=2026-12-13');
+    assert.equal(weekDec7.status, 200);
+    assert.equal(weekDec7.json.events.length, 1);
+    assert.equal(weekDec7.json.events[0].sessionDate, '2026-12-11');
+    assert.equal(weekDec7.json.events[0].startTime, '10:15');
+    assert.equal(weekDec7.json.events[0].note, 'Troca pontual');
+
+    const weekDec14 = await fx.reqJson('/range?start=2026-12-14&end=2026-12-20');
+    assert.equal(weekDec14.json.events.length, 1);
+    assert.equal(weekDec14.json.events[0].sessionDate, '2026-12-17');
+    assert.equal(weekDec14.json.events[0].startTime, '17:00');
+
+    // 2. Move the already-rescheduled Fri 11/12 class again via newSessionDate to Sat 12/12 09:45
+    const movedAgain = await fx.reqJson('/mark', 'POST', {
+      sessionId: moved.json.session.id,
+      slotId: null,
+      sessionDate: '2026-12-11',
+      newSessionDate: '2026-12-12',
+      status: 'scheduled',
+      startTime: '09:45',
+    });
+    assert.equal(movedAgain.status, 200);
+    assert.equal(movedAgain.json.session.sessionDate, '2026-12-12');
+    assert.equal(movedAgain.json.session.startTime, '09:45');
+
+    // 3. Mark Thu 17/12 completed first, then reschedule it to Fri 18/12 11:20 -> no double counting in summary
+    const markedDec17 = await fx.reqJson('/mark', 'POST', {
+      slotId: thuSlot.id,
+      sessionDate: '2026-12-17',
+      status: 'completed',
+    });
+    assert.equal(markedDec17.status, 200);
+
+    const movedCompleted = await fx.reqJson('/mark', 'POST', {
+      sessionId: markedDec17.json.session.id,
+      slotId: thuSlot.id,
+      sessionDate: '2026-12-17',
+      newSessionDate: '2026-12-18',
+      status: 'completed',
+      startTime: '11:20',
+    });
+    assert.equal(movedCompleted.status, 200);
+    assert.equal(movedCompleted.json.session.sessionDate, '2026-12-18');
+    assert.equal(movedCompleted.json.session.startTime, '11:20');
+
+    const decSummary = await fx.reqJson('/summary?month=2026-12');
+    assert.equal(decSummary.status, 200);
+    assert.equal(decSummary.json.totals.totalCompletedClasses, 1);
+    assert.equal(decSummary.json.totals.totalOpenCents, 7500);
+
+    // 4. Closed session cannot be moved
+    const pietroSum = decSummary.json.students[0];
+    const closed = await fx.reqJson('/close-month', 'POST', {
+      month: '2026-12',
+      studentKey: pietroSum.studentKey,
+      studentName: pietroSum.studentName,
+      athleteId: pietroSum.athleteId,
+      sessionIds: pietroSum.openSessionIds,
+      method: 'pix',
+      paidOn: '2026-12-20',
+    });
+    assert.equal(closed.status, 201);
+
+    const blockedMove = await fx.reqJson('/mark', 'POST', {
+      sessionId: movedCompleted.json.session.id,
+      slotId: null,
+      sessionDate: '2026-12-18',
+      newSessionDate: '2026-12-19',
+      status: 'completed',
+    });
+    assert.equal(blockedMove.status, 400);
+  } finally {
+    await fx.close();
+  }
+});
+
+
