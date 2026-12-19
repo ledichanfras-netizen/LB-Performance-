@@ -1,58 +1,110 @@
-import { useEffect, useState } from "react";
-import { supabase } from "../lib/supabase";
+import { useCallback, useEffect, useState } from 'react';
+import type { Athlete } from '../types';
+import type { UserWithPlan } from '../utils/plan';
+import { formatHtmlConnectionError, isEmbeddedIframe, isHtmlProxyResponse } from '../utils/proxyResponse';
+import { buildAthleteRanking, type AthleteRankingEntry } from '../utils/rankingMetrics';
 
-export interface RankingItem {
-  athlete_name: string;
-  forca: number;
+export type RankingItem = AthleteRankingEntry;
+
+function readStoredToken(): string | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    const raw = window.localStorage.getItem('lb_user');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return typeof parsed?.token === 'string' && parsed.token.trim() ? parsed.token.trim() : null;
+  } catch {
+    return null;
+  }
 }
 
-export function useRanking() {
-  const [ranking, setRanking] = useState<RankingItem[]>([]);
+export function useRanking(user?: UserWithPlan | null) {
+  const [ranking, setRanking] = useState<AthleteRankingEntry[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
+
+  const token = (user as (UserWithPlan & { token?: string }) | null | undefined)?.token || readStoredToken();
+
+  const reload = useCallback(() => {
+    setReloadTick((t) => t + 1);
+  }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+
     async function fetchRanking() {
       setLoading(true);
-      try {
-        const { data, error } = await supabase
-          .from("performance")
-          .select("athlete_name, forca")
-          .order("forca", { ascending: false });
+      setError(null);
 
-        if (!error && data && data.length > 0) {
-          setRanking(data);
-        } else {
-          // Fallback: Query athletes and their best metrics safely
-          try {
-            const { data: athletes, error: athError } = await supabase
-              .from("athletes")
-              .select(`
-                name,
-                isometric_strength(half_squat_kgf)
-              `);
-            
-            if (!athError && athletes && athletes.length > 0) {
-              const derived = athletes
-                .map((a: any) => ({
-                  athlete_name: a.name,
-                  forca: a.isometric_strength?.[0]?.half_squat_kgf || 0
-                }))
-                .sort((a: any, b: any) => b.forca - a.forca);
-              
-              setRanking(derived);
-            }
-          } catch (e) {
-            // Ignore permission or connection errors
-          }
+      if (!token) {
+        if (active) {
+          setRanking([]);
+          setError('Faça login novamente para visualizar o ranking dos seus atletas.');
+          setLoading(false);
         }
-      } catch (err) {
-        // Silently fall through
+        return;
       }
-      setLoading(false);
+
+      try {
+        const res = await fetch('/api/ler?view=dashboard', {
+          signal: controller.signal,
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+          cache: 'no-store',
+        });
+        const text = await res.text();
+
+        if (!active) return;
+
+        if (isHtmlProxyResponse(text)) {
+          throw new Error(formatHtmlConnectionError(res.status, isEmbeddedIframe()));
+        }
+
+        if (res.status === 401) {
+          window.dispatchEvent(new Event('lb:session-invalid'));
+          setRanking([]);
+          setError('Sua sessão expirou. Entre novamente para carregar o ranking.');
+          return;
+        }
+
+        if (!res.ok) {
+          let message = 'Não foi possível carregar as métricas do ranking.';
+          try {
+            const parsed = JSON.parse(text);
+            if (typeof parsed?.error === 'string' && parsed.error.trim()) {
+              message = parsed.error;
+            }
+          } catch {
+            // Keep default friendly message
+          }
+          throw new Error(message);
+        }
+
+        const athletes = JSON.parse(text) as Athlete[];
+        if (!Array.isArray(athletes)) {
+          throw new Error('Formato inesperado ao ler os atletas.');
+        }
+
+        setRanking(buildAthleteRanking(athletes));
+      } catch (err: any) {
+        if (!active || err?.name === 'AbortError') return;
+        setRanking([]);
+        setError(err?.message || 'Erro ao carregar o ranking dos atletas.');
+      } finally {
+        if (active) setLoading(false);
+      }
     }
 
     fetchRanking();
-  }, []);
 
-  return { ranking, loading };
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [token, reloadTick]);
+
+  return { ranking, loading, error, reload };
 }

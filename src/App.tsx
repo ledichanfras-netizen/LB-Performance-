@@ -16517,7 +16517,7 @@ const App: FC = () => {
           path="/ranking"
           element={
             user && user.plan === "pro" ? (
-              <Ranking />
+              <Ranking user={user} />
             ) : (
               <Navigate to="/venda" replace />
             )
