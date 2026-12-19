@@ -2,6 +2,19 @@ import SimpleMembershipForm from '../components/SimpleMembershipForm';
 import BrazilianDateInput from '../components/BrazilianDateInput';
 import React, { useEffect, useState, useRef, useMemo } from 'react';
 import { Link, useLocation } from 'react-router-dom';
+import {
+  AlertCircle,
+  ArrowLeft,
+  CalendarDays,
+  CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Package,
+  Plus,
+  Receipt,
+  X,
+} from 'lucide-react';
 import { UserWithPlan } from '../types';
 import { BillingDuration, parseMoneyToCents, shiftBillingDate, suggestDueDate, validBillingDate } from '../utils/billingPeriod';
 
@@ -75,7 +88,7 @@ function BillingModal({
 }) {
   return (
     <div
-      className="billing-modal-backdrop"
+      className="lb-cfg-modal-backdrop"
       role="dialog"
       aria-modal="true"
       aria-label={title}
@@ -83,22 +96,27 @@ function BillingModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="billing-modal-card space-y-4">
-        <div className="billing-modal-header">
+      <div className="lb-cfg-modal-card space-y-4">
+        <div className="lb-cfg-modal-header">
           <div>
-            <h2 className="text-xl font-bold">{title}</h2>
-            {subtitle && <p className="text-sm opacity-80 mt-1">{subtitle}</p>}
+            <h2 className="lb-cfg-card-title text-lg">{title}</h2>
+            {subtitle && <p className="lb-cfg-card-desc">{subtitle}</p>}
           </div>
           <button
             type="button"
             aria-label="Fechar janela"
-            className="billing-modal-close"
+            className="lb-cfg-modal-close"
             onClick={onClose}
           >
-            ✕
+            <X className="w-4 h-4" />
           </button>
         </div>
-        {error && <p role="alert" className="billing-alert">{error}</p>}
+        {error && (
+          <p role="alert" className="lb-cfg-banner is-err">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{error}</span>
+          </p>
+        )}
         {children}
       </div>
     </div>
@@ -492,26 +510,39 @@ export default function Billing({ user }: { user: UserWithPlan }) {
   const combinedGlobalReceived=Number(summary.received)+Number(agendaFeed?.totals.currentMonthReceivedCents||0);
   const combinedGlobalPending=Number(summary.pending)+Number(agendaFeed?.totals.totalOpenCents||0);
 
+  const statusTone = (status: string) =>
+    status === 'active'
+      ? 'is-ok'
+      : status === 'grace' || status === 'pending'
+        ? 'is-warn'
+        : 'is-err';
+
   const renderEntryCard=(e:any)=>{
     const aud=e.audience||subAudienceMap.get(e.subscription_id)||'athlete';
     const planLabel=e.plan_name||subPlanMap.get(e.subscription_id)||'';
     const paidDateStr=entryDateIso(e);
-    return <article key={`b:${e.id}`} className="border border-slate-600 rounded-xl p-4 space-y-2">
-      <div className="billing-toolbar">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h4 className="text-lg font-bold">{e.username}</h4>
-            <span className="text-xs font-bold px-2 py-0.5 rounded bg-slate-700 text-slate-100">Mensalidade · {aud==='coach'?'Treinador':'Atleta'}</span>
-          </div>
-          {planLabel&&<p className="text-sm opacity-80">{planLabel}</p>}
+    return <article key={`b:${e.id}`} className="lb-cfg-item">
+      <div className="lb-cfg-item-head">
+        <div className="min-w-0 flex-1">
+          <h4 className="lb-cfg-item-title">{e.username}</h4>
+          <p className="lb-cfg-item-sub">
+            Mensalidade · {aud==='coach'?'Treinador':'Atleta'}{planLabel?` · ${planLabel}`:''}
+          </p>
         </div>
-        <strong className="text-lg">{money(e.amount_cents)}</strong>
+        <div className="lb-cfg-item-amount">
+          <span>{money(e.amount_cents)}</span>
+          <span className="lb-cfg-item-amount-sub">{methodLabels[e.method]||e.method}</span>
+        </div>
       </div>
-      <p className="text-sm"><strong>Pago em: {day(paidDateStr)}</strong> · {e.kind==='grant'?'Cortesia / teste':'Pagamento'} · {methodLabels[e.method]||e.method}</p>
-      {e.reason&&<p className="text-sm opacity-80">{e.reason}</p>}
-      {data?.admin&&!e.voided_at&&e.source!=='provider'&&<div className="flex flex-wrap gap-4 pt-1">
-        <button type="button" disabled={busy} className="text-green-300 font-bold" onClick={()=>openEntryEditor(e)}>Editar data / pagamento</button>
-        <button type="button" disabled={busy} className="text-red-300 font-bold" onClick={()=>openCancelModal({type:'entry',id:e.id,title:'Cancelar lançamento de pagamento',subtitle:`${e.username} · ${money(e.amount_cents)} em ${day(paidDateStr)}`,description:'O histórico será preservado como cancelado. Pagamentos cancelados não alteram o vencimento automaticamente.'})}>Excluir / cancelar lançamento</button>
+      <div className="lb-cfg-meta">
+        <span>Pago em <strong>{day(paidDateStr)}</strong></span>
+        <span aria-hidden="true">·</span>
+        <span className="is-ok">{e.kind==='grant'?'Cortesia / teste':'Pagamento'}</span>
+      </div>
+      {e.reason&&<p className="lb-cfg-hint">{e.reason}</p>}
+      {data?.admin&&!e.voided_at&&e.source!=='provider'&&<div className="lb-cfg-item-actions">
+        <button type="button" disabled={busy} className="lb-cfg-btn is-sm is-ok" onClick={()=>openEntryEditor(e)}>Editar data / pagamento</button>
+        <button type="button" disabled={busy} className="lb-cfg-btn is-sm is-danger is-trailing" onClick={()=>openCancelModal({type:'entry',id:e.id,title:'Cancelar lançamento de pagamento',subtitle:`${e.username} · ${money(e.amount_cents)} em ${day(paidDateStr)}`,description:'O histórico será preservado como cancelado. Pagamentos cancelados não alteram o vencimento automaticamente.'})}>Excluir / cancelar</button>
       </div>}
     </article>;
   };
@@ -519,134 +550,306 @@ export default function Billing({ user }: { user: UserWithPlan }) {
   const renderAgendaClosingCard=(c:AgendaClosingItem)=>{
     const shortDates=c.sessionDates.slice(0,6).map(d=>day(d).slice(0,5)).join(', ');
     const moreDatesCount=Math.max(0,c.sessionDates.length-6);
-    return <article key={`a:${c.id}`} className="border border-emerald-700/70 rounded-xl p-4 space-y-2">
-      <div className="billing-toolbar">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h4 className="text-lg font-bold">{c.studentName}</h4>
-            <span className="text-xs font-bold px-2 py-0.5 rounded bg-emerald-900/70 text-emerald-200 border border-emerald-600/60">Agenda · {c.sessionsCount} aula(s)</span>
-          </div>
-          <p className="text-sm opacity-80">Fechamento presencial · Ref. {formatMonthLabel(c.month)}</p>
+    return <article key={`a:${c.id}`} className="lb-cfg-item">
+      <div className="lb-cfg-item-head">
+        <div className="min-w-0 flex-1">
+          <h4 className="lb-cfg-item-title">{c.studentName}</h4>
+          <p className="lb-cfg-item-sub">
+            Agenda · {c.sessionsCount} aula(s) · Ref. {formatMonthLabel(c.month)}
+          </p>
         </div>
-        <strong className="text-lg">{money(c.amountCents)}</strong>
+        <div className="lb-cfg-item-amount">
+          <span>{money(c.amountCents)}</span>
+          <span className="lb-cfg-item-amount-sub">{methodLabels[c.method]||c.method}</span>
+        </div>
       </div>
-      <p className="text-sm"><strong>Pago em: {day(c.paidOn)}</strong> · {methodLabels[c.method]||c.method}{shortDates?` · Aulas: ${shortDates}${moreDatesCount>0?` (+${moreDatesCount})`:''}`:''}</p>
-      {c.note&&<p className="text-sm opacity-80">{c.note}</p>}
-      <div className="flex flex-wrap gap-4 pt-1">
-        <Link to={`/hub?tab=agenda&agendaTab=closing&month=${c.month}`} className="text-green-300 font-bold">Ver / ajustar na Agenda</Link>
+      <div className="lb-cfg-meta">
+        <span>Pago em <strong>{day(c.paidOn)}</strong></span>
+        {shortDates&&<>
+          <span aria-hidden="true">·</span>
+          <span>Aulas: {shortDates}{moreDatesCount>0?` (+${moreDatesCount})`:''}</span>
+        </>}
+      </div>
+      {c.note&&<p className="lb-cfg-hint">{c.note}</p>}
+      <div className="lb-cfg-item-actions">
+        <Link to={`/hub?tab=agenda&agendaTab=closing&month=${c.month}`} className="lb-cfg-btn is-sm is-ok">Ver / ajustar na Agenda</Link>
       </div>
     </article>;
   };
 
   const renderUnifiedPaidItem=(item:UnifiedPaidItem)=>item.kindType==='agenda'?renderAgendaClosingCard(item.closing):renderEntryCard(item.entry);
 
-  return <main className="min-h-screen billing-page bg-slate-950 text-slate-100 p-4 sm:p-6 space-y-6"><Link to="/configuracoes" className="text-green-400">← Configurações</Link>
-    <h1 className="text-3xl font-bold">{data?.admin?'Mensalidades e recebimentos':'Minha assinatura'}</h1>
-    <p>Acompanhe em um só lugar os fechamentos de aulas da Agenda (presencial) e os planos de alunos online e treinadores.</p>
-    {message && <p role="status" className="billing-success">{message}</p>}
-    {data?.admin && !data.enforcementEnabled && <p className="bg-amber-100 text-amber-950 p-4 rounded-xl">Fase de implantação: o bloqueio automático por vencimento e limite de atletas está desativado. As assinaturas registram as condições comerciais, sem interromper os acessos atuais.</p>}
-    {error && !hasOpenModal && <p role="alert" className="billing-alert">{error}</p>}
-    {!data && !error && <p>Carregando…</p>}
-    {data?.admin && <>
-    <section className="billing-summary" aria-label="Resumo financeiro">
-      <div>
-        <div><span>Recebido no mês (Total)</span><span className="block text-xs opacity-80">Mensalidades: {money(Number(summary.received))} · Agenda: {money(Number(agendaFeed?.totals.currentMonthReceivedCents||0))}</span></div>
-        <strong>{money(combinedGlobalReceived)}</strong>
+  return <main className="lb-cfg-shell"><div className="lb-cfg-inner">
+    <header className="lb-cfg-header">
+      <Link to="/configuracoes" className="lb-cfg-back">
+        <ArrowLeft className="w-4 h-4" />
+        Configurações
+      </Link>
+      <div className="lb-cfg-title-group">
+        <div className="lb-cfg-icon-badge" aria-hidden="true">
+          <Receipt className="w-5 h-5" />
+        </div>
+        <div>
+          <h1 className="lb-cfg-title">{data?.admin?'Mensalidades e recebimentos':'Minha assinatura'}</h1>
+          <p className="lb-cfg-subtitle">Acompanhe em um só lugar os fechamentos de aulas da Agenda (presencial) e os planos de alunos online e treinadores.</p>
+        </div>
       </div>
-      <div>
-        <div><span>A receber (Total)</span><span className="block text-xs opacity-80">Mensalidades: {money(Number(summary.pending))} · Agenda: {money(Number(agendaFeed?.totals.totalOpenCents||0))} ({agendaFeed?.totals.totalOpenCount||0} aula(s))</span></div>
-        <strong>{money(combinedGlobalPending)}</strong>
-      </div>
-      <div>
-        <div><span>Cobranças vencidas</span><span className="block text-xs opacity-80">Em Mensalidades</span></div>
-        <strong>{summary.overdue}</strong>
-      </div>
-    </section>
-    <section className="billing-toolbar"><div><h2 className="text-xl font-bold">Planos e liberação (Online e Treinadores)</h2><p>Cadastre alunos online ou treinadores com início, vencimento e recebimento independentes.</p></div><button type="button" className="billing-primary" onClick={openSetup}>Cadastrar mensalidade</button></section>
-    </>}
+    </header>
 
-    {/* ATALHO INTEGRADO PARA A AGENDA DE AULAS (BANCO DE DADOS) */}
-    {data?.admin && (
-      <section className="bg-slate-800 p-5 rounded-xl space-y-3">
-        <div className="billing-toolbar">
-          <div>
-            <h2 className="text-xl font-bold">Agenda de Aulas & Fechamento Presencial</h2>
-            <p className="text-sm opacity-80">
-              Os fechamentos feitos na Agenda entram automaticamente nos recebimentos e no saldo a receber abaixo.
-            </p>
-            {agendaFeed && (
-              <p className="text-sm mt-2 text-green-300 font-bold">
-                Em {formatMonthLabel(activeAgendaMonth)}: Fechado na Agenda {money(activeAgendaMonthClosedCents)} · Aulas OK em aberto: {money(activeAgendaMonthOpenCents)} ({activeAgendaMonthOpenCount} aula(s))
-              </p>
-            )}
-          </div>
-          <Link to={`/hub?tab=agenda&agendaTab=closing&month=${activeAgendaMonth}`} className="billing-primary inline-flex items-center justify-center">
-            Abrir Fechamento da Agenda
-          </Link>
+    {message && <p role="status" className="lb-cfg-banner is-ok"><CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true"/><span>{message}</span></p>}
+    {data?.admin && !data.enforcementEnabled && (
+      <p className="lb-cfg-banner is-warn">
+        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true"/>
+        <span>Fase de implantação: o bloqueio automático por vencimento e limite de atletas está desativado. As assinaturas registram as condições comerciais, sem interromper os acessos atuais.</span>
+      </p>
+    )}
+    {error && !hasOpenModal && <p role="alert" className="lb-cfg-banner is-err"><AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true"/><span>{error}</span></p>}
+    {!data && !error && <p className="lb-cfg-hint py-6 text-center">Carregando…</p>}
+
+    {data?.admin && <>
+      {/* Unified KPI Row (equal top label + value + footer breakdown alignment) */}
+      <section className="lb-cfg-kpi-grid" aria-label="Resumo financeiro">
+        <div className="lb-cfg-kpi">
+          <span className="lb-cfg-kpi-label">Recebido no mês · Total</span>
+          <strong className="lb-cfg-kpi-value">{money(combinedGlobalReceived)}</strong>
+          <span className="lb-cfg-kpi-sub">Mensalidades: {money(Number(summary.received))} · Agenda: {money(Number(agendaFeed?.totals.currentMonthReceivedCents||0))}</span>
+        </div>
+        <div className={`lb-cfg-kpi ${combinedGlobalPending>0?'is-warn':'is-neutral'}`}>
+          <span className="lb-cfg-kpi-label">A receber · Total</span>
+          <strong className="lb-cfg-kpi-value">{money(combinedGlobalPending)}</strong>
+          <span className="lb-cfg-kpi-sub">Mensalidades: {money(Number(summary.pending))} · Agenda: {money(Number(agendaFeed?.totals.totalOpenCents||0))} ({agendaFeed?.totals.totalOpenCount||0} aulas)</span>
+        </div>
+        <div className={`lb-cfg-kpi ${summary.overdue>0?'is-warn':'is-neutral'}`}>
+          <span className="lb-cfg-kpi-label">Cobranças vencidas</span>
+          <strong className="lb-cfg-kpi-value">{summary.overdue}</strong>
+          <span className="lb-cfg-kpi-sub">Em Mensalidades</span>
         </div>
       </section>
-    )}
 
-    {data?.admin && <details id="pacotes" open={location.hash==='#planos'} className="bg-slate-800 p-5 rounded-xl space-y-4 scroll-mt-4"><summary className="font-bold cursor-pointer">Pacotes cadastrados · {data.plans.length}</summary>
-      <div className="billing-toolbar"><p className="text-sm">Você pode manter os pacotes sem valor fixo e definir o valor combinado individualmente para cada atleta.</p><button type="button" className="billing-secondary" onClick={openCreatingPlan}>+ Novo pacote (sem valor fixo)</button></div>
-      {data.plans.map(p=><div key={p.id} className="border border-slate-500 rounded-lg p-4 space-y-2"><p><strong>{p.name}{p.archived?' (Arquivado)':''}</strong> · {p.audience==='coach'?'Treinador':'Aluno'} · {p.price_cents>0?money(p.price_cents):'Sem valor fixo (valor combinado por atleta)'} · {durationText(p)} · {p.athlete_limit ? `${p.athlete_limit} atletas` : 'Sem limite de atletas'}</p><p className="whitespace-pre-wrap"><strong>Entregas: </strong>{p.deliveries || 'Não informadas'}</p><p className="whitespace-pre-wrap"><strong>Recursos: </strong>{p.resources || 'Não informados'}</p>{!p.archived&&<div className="flex flex-wrap gap-4"><button type="button" disabled={busy} onClick={()=>openEditingPlan(p)} className="text-green-300 font-bold">Editar</button><button type="button" disabled={busy} onClick={()=>openCancelModal({type:'plan',id:p.id,title:`Arquivar pacote ${p.name}`,subtitle:p.audience==='coach'?'Treinador':'Aluno',description:'O pacote deixará de aparecer para novas assinaturas, mantendo o histórico existente.'})} className="text-red-300 font-bold">Excluir / arquivar</button></div>}</div>)}{!data.plans.length && <p>Crie o primeiro pacote acima. Para a mentoria, use um nome como “Mentoria + Aplicativo”.</p>}</details>}
+      {/* Symmetric Primary Action Cards */}
+      <section className="grid md:grid-cols-2 gap-4 items-stretch">
+        <div className="lb-cfg-card h-full">
+          <div>
+            <h2 className="lb-cfg-card-title">Planos e liberação (Online e Treinadores)</h2>
+            <p className="lb-cfg-card-desc">Cadastre alunos online ou treinadores com início, vencimento e recebimento independentes.</p>
+          </div>
+          <div className="mt-auto pt-1">
+            <button type="button" className="lb-cfg-btn is-primary" onClick={openSetup}>
+              <Plus className="w-4 h-4" />
+              Cadastrar mensalidade
+            </button>
+          </div>
+        </div>
 
-    <h2 id="cobrancas" className="text-xl font-bold scroll-mt-4">Mensalidades cadastradas</h2>
-    <label className="block">Buscar aluno ou treinador<input type="search" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Nome" className="billing-field w-full"/></label>
-    <p>Consulte os vencimentos, edite datas de início ou vencimento e gere ou receba cobranças com valor combinado.</p>
-    {data?.subscriptions.length===0 && <p>Nenhuma assinatura cadastrada.</p>}
-    <label>Filtrar <select value={filter} onChange={e=>setFilter(e.target.value)} className="billing-field w-full"><option value="all">Todos</option>{Object.entries(labels).map(([key,value])=><option key={key} value={key}>{value}</option>)}</select></label>
-    {data?.subscriptions.filter(s=>(filter==='all'||s.status===filter)&&s.username.toLocaleLowerCase('pt-BR').includes(search.toLocaleLowerCase('pt-BR'))).map(s=>{const pendingInvoice=invoices.find(i=>i.subscription_id===s.id&&i.status==='pending');return <section key={s.id} className="bg-slate-800 p-4 rounded space-y-3"><div className="billing-member-heading"><div><h3 className="text-xl font-bold">{s.username} · {s.audience==='coach'?'Treinador':'Aluno'}</h3><p>{s.price_cents>0?money(s.price_cents):'Valor combinado por cobrança'} · {s.plan_name} · {durationText(s)}</p><p>{labels[s.status]||s.status} · Vencimento do plano: <strong>{day(s.valid_until)}</strong>{s.registered_on?` · Início: ${day(s.registered_on)}`:''}</p>{pendingInvoice&&<p>Cobrança pendente: {day(pendingInvoice.period_start)} a {day(pendingInvoice.period_end)} · {money(pendingInvoice.amount_cents)}</p>}</div></div>
-      {data.admin && <div className="billing-actions">{pendingInvoice&&<button type="button" disabled={busy} className="billing-primary" onClick={()=>openReceiving(pendingInvoice)}>Registrar recebimento</button>}<button type="button" disabled={busy} className="billing-secondary" onClick={()=>openDateEditor({entity:"subscriptions",action:"edit",id:s.id,date:localIso(s.valid_until)||today(),label:`Editar vencimento de ${s.username}`,subtitle:`${s.plan_name} · ${s.audience==='coach'?'Treinador':'Atleta'}`})}>Editar vencimento</button><button type="button" disabled={busy} className="billing-secondary" onClick={()=>openManagingSub(s)}>Editar / Liberar</button><button type="button" disabled={busy} className="billing-secondary" onClick={()=>openNewPeriod(s)}>Novo período</button>{!pendingInvoice&&<button type="button" disabled={busy} className="billing-secondary" onClick={()=>openIssuing(s)}>Gerar próxima cobrança</button>}</div>}
-    </section>;})}
+        <div className="lb-cfg-card h-full">
+          <div>
+            <h2 className="lb-cfg-card-title">Agenda de Aulas & Fechamento Presencial</h2>
+            <p className="lb-cfg-card-desc">Os fechamentos feitos na Agenda entram automaticamente nos recebimentos e no saldo a receber abaixo.</p>
+            {agendaFeed && (
+              <div className="lb-cfg-meta mt-3">
+                <span>{formatMonthLabel(activeAgendaMonth)}:</span>
+                <span className="is-ok">Fechado {money(activeAgendaMonthClosedCents)}</span>
+                <span aria-hidden="true">·</span>
+                <span className={activeAgendaMonthOpenCount>0?'is-warn':''}>Em aberto {money(activeAgendaMonthOpenCents)} ({activeAgendaMonthOpenCount} aulas)</span>
+              </div>
+            )}
+          </div>
+          <div className="mt-auto pt-1">
+            <Link to={`/hub?tab=agenda&agendaTab=closing&month=${activeAgendaMonth}`} className="lb-cfg-btn is-ok">
+              <CalendarDays className="w-4 h-4" />
+              Abrir Fechamento da Agenda
+            </Link>
+          </div>
+        </div>
+      </section>
 
-    <section className="billing-invoices bg-slate-800 p-5 rounded-xl space-y-4">
-      <h2 className="text-xl font-bold">Cobranças e recebimentos</h2>
-      <label>Situação<select className="billing-field w-full" value={invoiceFilter} onChange={e=>setInvoiceFilter(e.target.value)}><option value="all">Todas</option><option value="pending">Pendentes / vencidas</option><option value="paid">Pagas</option><option value="cancelled">Canceladas</option></select></label>
-      {invoices.filter(i=>(invoiceFilter==='all'||i.status===invoiceFilter)&&i.username.toLocaleLowerCase('pt-BR').includes(search.toLocaleLowerCase('pt-BR'))).map(i=><article key={i.id} className="billing-invoice"><div className="billing-toolbar"><h3 className="text-xl font-bold">{i.username}</h3><strong className="text-xl">{money(i.amount_cents)}</strong></div><p>{i.plan_name} · Início {day(i.period_start)} · Vencimento {day(i.period_end)}</p><p>Status: {i.status==='paid'?'Pago em '+day(i.paid_on):i.status==='cancelled'?'Cancelada':i.due_on<today()?'Vencida':'Pendente'}</p>{data?.admin&&i.status==='pending'&&<div className="billing-actions"><button type="button" className="billing-primary" disabled={busy} onClick={()=>openReceiving(i)}>Registrar recebimento</button><button type="button" className="billing-secondary" disabled={busy} onClick={()=>openCancelModal({type:'invoice',id:i.id,title:`Cancelar cobrança de ${i.username}`,subtitle:`${i.plan_name} · ${money(i.amount_cents)}`,description:'A cobrança será marcada como cancelada e sairá das pendências em aberto.'})}>Cancelar cobrança</button></div>}</article>)}
-      {!invoices.some(i=>(invoiceFilter==='all'||i.status===invoiceFilter)&&i.username.toLocaleLowerCase('pt-BR').includes(search.toLocaleLowerCase('pt-BR')))&&<p>Nenhuma cobrança nesta seleção.</p>}
+      <details id="pacotes" open={location.hash==='#planos'} className="lb-cfg-details scroll-mt-4">
+        <summary>
+          <span className="inline-flex items-center gap-2">
+            <Package className="w-4 h-4 opacity-75" aria-hidden="true" />
+            Pacotes cadastrados · {data.plans.length}
+          </span>
+          <ChevronDown className="w-4 h-4 opacity-70" aria-hidden="true" />
+        </summary>
+        <div className="lb-cfg-details-body">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="lb-cfg-card-desc">Você pode manter os pacotes sem valor fixo e definir o valor combinado individualmente para cada atleta.</p>
+            <button type="button" className="lb-cfg-btn is-sm is-secondary" onClick={openCreatingPlan}>
+              <Plus className="w-3.5 h-3.5" />
+              Novo pacote (sem valor fixo)
+            </button>
+          </div>
+          {data.plans.map(p=>(
+            <div key={p.id} className={`lb-cfg-item ${p.archived?'is-muted':''}`}>
+              <div className="lb-cfg-item-head">
+                <div className="min-w-0 flex-1">
+                  <h4 className="lb-cfg-item-title">{p.name}{p.archived?' (Arquivado)':''}</h4>
+                  <p className="lb-cfg-item-sub">
+                    {p.audience==='coach'?'Treinador':'Aluno'} · {durationText(p)} · {p.athlete_limit ? `${p.athlete_limit} atletas` : 'Sem limite de atletas'}
+                  </p>
+                </div>
+                <div className="lb-cfg-item-amount">
+                  <span>{p.price_cents>0?money(p.price_cents):'Combinado'}</span>
+                  <span className="lb-cfg-item-amount-sub">{p.price_cents>0?'valor fixo':'por atleta'}</span>
+                </div>
+              </div>
+              <div className="lb-cfg-meta">
+                <span><strong>Entregas:</strong> {p.deliveries || 'Não informadas'}</span>
+              </div>
+              <div className="lb-cfg-meta">
+                <span><strong>Recursos:</strong> {p.resources || 'Não informados'}</span>
+              </div>
+              {!p.archived&&<div className="lb-cfg-item-actions">
+                <button type="button" disabled={busy} onClick={()=>openEditingPlan(p)} className="lb-cfg-btn is-sm is-ok">Editar</button>
+                <button type="button" disabled={busy} onClick={()=>openCancelModal({type:'plan',id:p.id,title:`Arquivar pacote ${p.name}`,subtitle:p.audience==='coach'?'Treinador':'Aluno',description:'O pacote deixará de aparecer para novas assinaturas, mantendo o histórico existente.'})} className="lb-cfg-btn is-sm is-danger is-trailing">Excluir / arquivar</button>
+              </div>}
+            </div>
+          ))}
+          {!data.plans.length && <p className="lb-cfg-hint py-2 text-center">Crie o primeiro pacote acima. Para a mentoria, use um nome como “Mentoria + Aplicativo”.</p>}
+        </div>
+      </details>
+    </>}
+
+    {/* Mensalidades cadastradas */}
+    <section id="cobrancas" className="lb-cfg-card scroll-mt-4">
+      <div>
+        <h2 className="lb-cfg-card-title">Mensalidades cadastradas</h2>
+        <p className="lb-cfg-card-desc">Consulte os vencimentos, edite datas de início ou vencimento e gere ou receba cobranças com valor combinado.</p>
+      </div>
+
+      <div className="grid sm:grid-cols-2 gap-3">
+        <label className="lb-cfg-label">Buscar aluno ou treinador<input type="search" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Nome" className="lb-cfg-field"/></label>
+        <label className="lb-cfg-label">Filtrar situação<select value={filter} onChange={e=>setFilter(e.target.value)} className="lb-cfg-field"><option value="all">Todos</option>{Object.entries(labels).map(([key,value])=><option key={key} value={key}>{value}</option>)}</select></label>
+      </div>
+
+      {data?.subscriptions.length===0 && <p className="lb-cfg-hint py-4 text-center">Nenhuma assinatura cadastrada.</p>}
+
+      <div className="space-y-3">
+        {data?.subscriptions.filter(s=>(filter==='all'||s.status===filter)&&s.username.toLocaleLowerCase('pt-BR').includes(search.toLocaleLowerCase('pt-BR'))).map(s=>{
+          const pendingInvoice=invoices.find(i=>i.subscription_id===s.id&&i.status==='pending');
+          return <article key={s.id} className={`lb-cfg-item ${pendingInvoice?'is-warn':''}`}>
+            <div className="lb-cfg-item-head">
+              <div className="min-w-0 flex-1">
+                <h3 className="lb-cfg-item-title">{s.username}</h3>
+                <p className="lb-cfg-item-sub">{s.audience==='coach'?'Treinador':'Aluno'} · {s.plan_name} · {durationText(s)}</p>
+              </div>
+              <div className="lb-cfg-item-amount">
+                <span>{s.price_cents>0?money(s.price_cents):'Combinado'}</span>
+                <span className="lb-cfg-item-amount-sub">{s.price_cents>0?'valor do plano':'por cobrança'}</span>
+              </div>
+            </div>
+            <div className="lb-cfg-meta">
+              <span className={statusTone(s.status)}>{labels[s.status]||s.status}</span>
+              <span aria-hidden="true">·</span>
+              <span>Vencimento: <strong>{day(s.valid_until)}</strong></span>
+              {s.registered_on&&<><span aria-hidden="true">·</span><span>Início: {day(s.registered_on)}</span></>}
+            </div>
+            {pendingInvoice&&<p className="lb-cfg-banner is-warn">Cobrança pendente: {day(pendingInvoice.period_start)} a {day(pendingInvoice.period_end)} · <strong className="tabular-nums">{money(pendingInvoice.amount_cents)}</strong></p>}
+            {data.admin && <div className="lb-cfg-item-actions">
+              {pendingInvoice&&<button type="button" disabled={busy} className="lb-cfg-btn is-sm is-primary is-mobile-grow" onClick={()=>openReceiving(pendingInvoice)}>Registrar recebimento</button>}
+              <button type="button" disabled={busy} className="lb-cfg-btn is-sm is-ok" onClick={()=>openDateEditor({entity:"subscriptions",action:"edit",id:s.id,date:localIso(s.valid_until)||today(),label:`Editar vencimento de ${s.username}`,subtitle:`${s.plan_name} · ${s.audience==='coach'?'Treinador':'Atleta'}`})}>Editar vencimento</button>
+              <button type="button" disabled={busy} className="lb-cfg-btn is-sm is-secondary" onClick={()=>openManagingSub(s)}>Editar / Liberar</button>
+              <button type="button" disabled={busy} className="lb-cfg-btn is-sm is-secondary" onClick={()=>openNewPeriod(s)}>Novo período</button>
+              {!pendingInvoice&&<button type="button" disabled={busy} className="lb-cfg-btn is-sm is-secondary" onClick={()=>openIssuing(s)}>Gerar próxima cobrança</button>}
+            </div>}
+          </article>;
+        })}
+      </div>
     </section>
 
-    <section id="pagamentos" className="bg-slate-800 p-5 rounded-xl space-y-5 scroll-mt-4">
-      <div className="billing-toolbar">
+    {/* Cobranças e recebimentos */}
+    <section className="lb-cfg-card">
+      <div className="lb-cfg-card-head">
         <div>
-          <h2 className="text-xl font-bold">Pagamentos do mês (Agenda + Mensalidades)</h2>
-          <p className="text-sm opacity-80">Visão integrada de quem pagou e quem está em aberto — presencial pela Agenda, online e treinadores por Mensalidades.</p>
+          <h2 className="lb-cfg-card-title">Cobranças e recebimentos</h2>
+          <p className="lb-cfg-card-desc">Baixe cobranças pendentes ou consulte as já pagas e canceladas.</p>
+        </div>
+        <label className="lb-cfg-label min-w-[200px]">Situação
+          <select className="lb-cfg-field" value={invoiceFilter} onChange={e=>setInvoiceFilter(e.target.value)}>
+            <option value="all">Todas</option>
+            <option value="pending">Pendentes / vencidas</option>
+            <option value="paid">Pagas</option>
+            <option value="cancelled">Canceladas</option>
+          </select>
+        </label>
+      </div>
+
+      <div className="space-y-3">
+        {invoices.filter(i=>(invoiceFilter==='all'||i.status===invoiceFilter)&&i.username.toLocaleLowerCase('pt-BR').includes(search.toLocaleLowerCase('pt-BR'))).map(i=>(
+          <article key={i.id} className={`lb-cfg-item ${i.status==='pending'?'is-warn':i.status==='cancelled'?'is-muted':''}`}>
+            <div className="lb-cfg-item-head">
+              <div className="min-w-0 flex-1">
+                <h3 className="lb-cfg-item-title">{i.username}</h3>
+                <p className="lb-cfg-item-sub">{i.plan_name}</p>
+              </div>
+              <div className="lb-cfg-item-amount">
+                <span>{money(i.amount_cents)}</span>
+              </div>
+            </div>
+            <div className="lb-cfg-meta">
+              <span className={i.status==='paid'?'is-ok':i.status==='cancelled'?'is-err':i.due_on<today()?'is-err':'is-warn'}>
+                {i.status==='paid'?'Pago em '+day(i.paid_on):i.status==='cancelled'?'Cancelada':i.due_on<today()?'Vencida':'Pendente'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>Início {day(i.period_start)}</span>
+              <span aria-hidden="true">·</span>
+              <span>Vencimento {day(i.period_end)}</span>
+            </div>
+            {data?.admin&&i.status==='pending'&&<div className="lb-cfg-item-actions">
+              <button type="button" className="lb-cfg-btn is-sm is-primary is-mobile-grow" disabled={busy} onClick={()=>openReceiving(i)}>Registrar recebimento</button>
+              <button type="button" className="lb-cfg-btn is-sm is-danger is-trailing" disabled={busy} onClick={()=>openCancelModal({type:'invoice',id:i.id,title:`Cancelar cobrança de ${i.username}`,subtitle:`${i.plan_name} · ${money(i.amount_cents)}`,description:'A cobrança será marcada como cancelada e sairá das pendências em aberto.'})}>Cancelar cobrança</button>
+            </div>}
+          </article>
+        ))}
+        {!invoices.some(i=>(invoiceFilter==='all'||i.status===invoiceFilter)&&i.username.toLocaleLowerCase('pt-BR').includes(search.toLocaleLowerCase('pt-BR')))&&<p className="lb-cfg-hint py-4 text-center">Nenhuma cobrança nesta seleção.</p>}
+      </div>
+    </section>
+
+    {/* Pagamentos do mês (Agenda + Mensalidades) */}
+    <section id="pagamentos" className="lb-cfg-card scroll-mt-4">
+      <div className="lb-cfg-card-head">
+        <div>
+          <h2 className="lb-cfg-card-title">Pagamentos do mês (Agenda + Mensalidades)</h2>
+          <p className="lb-cfg-card-desc">Visão integrada de quem pagou e quem está em aberto — presencial pela Agenda, online e treinadores por Mensalidades.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" className="billing-secondary" onClick={()=>setSelectedMonth(m=>m==='all'?todayStr.slice(0,7):shiftMonth(m,-1))}>◀ Mês anterior</button>
-          <select aria-label="Selecionar mês" value={selectedMonth} onChange={e=>setSelectedMonth(e.target.value)} className="billing-field">
+          <button type="button" className="lb-cfg-btn is-sm is-secondary" aria-label="Mês anterior" onClick={()=>setSelectedMonth(m=>m==='all'?todayStr.slice(0,7):shiftMonth(m,-1))}>
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+          <select aria-label="Selecionar mês" value={selectedMonth} onChange={e=>setSelectedMonth(e.target.value)} className="lb-cfg-field lb-cfg-inline-field">
             {availableMonths.map(ym=><option key={ym} value={ym}>{formatMonthLabel(ym)}</option>)}
             <option value="all">Todos os meses</option>
           </select>
-          <button type="button" className="billing-secondary" onClick={()=>setSelectedMonth(m=>m==='all'?todayStr.slice(0,7):shiftMonth(m,1))}>Próximo mês ▶</button>
+          <button type="button" className="lb-cfg-btn is-sm is-secondary" aria-label="Próximo mês" onClick={()=>setSelectedMonth(m=>m==='all'?todayStr.slice(0,7):shiftMonth(m,1))}>
+            <ChevronRight className="w-4 h-4" />
+          </button>
         </div>
       </div>
 
       <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        <label className="block text-sm">Perfil
-          <select value={monthAudience} onChange={e=>setMonthAudience(e.target.value as any)} className="billing-field w-full">
+        <label className="lb-cfg-label">Perfil
+          <select value={monthAudience} onChange={e=>setMonthAudience(e.target.value as any)} className="lb-cfg-field">
             <option value="all">Atletas e Treinadores</option>
             <option value="athlete">Somente Atletas</option>
             <option value="coach">Somente Treinadores</option>
           </select>
         </label>
-        <label className="block text-sm">Origem
-          <select value={monthOrigin} onChange={e=>setMonthOrigin(e.target.value as any)} className="billing-field w-full">
+        <label className="lb-cfg-label">Origem
+          <select value={monthOrigin} onChange={e=>setMonthOrigin(e.target.value as any)} className="lb-cfg-field">
             <option value="all">Todas (Agenda + Mensalidades)</option>
             <option value="agenda">Somente Agenda (Presencial)</option>
             <option value="billing">Somente Mensalidades (Online e Treinadores)</option>
           </select>
         </label>
-        <label className="block text-sm">Situação no mês
-          <select value={monthStatus} onChange={e=>setMonthStatus(e.target.value as any)} className="billing-field w-full">
+        <label className="lb-cfg-label">Situação no mês
+          <select value={monthStatus} onChange={e=>setMonthStatus(e.target.value as any)} className="lb-cfg-field">
             <option value="all">Pagos e pendentes</option>
             <option value="paid">Somente quem pagou</option>
             <option value="pending">Somente pendentes / em aberto</option>
           </select>
         </label>
-        <label className="block text-sm">Ordenar por
-          <select value={monthSort} onChange={e=>setMonthSort(e.target.value as any)} className="billing-field w-full">
+        <label className="lb-cfg-label">Ordenar por
+          <select value={monthSort} onChange={e=>setMonthSort(e.target.value as any)} className="lb-cfg-field">
             <option value="date_desc">Data do pagamento (mais recente)</option>
             <option value="name_asc">Nome (A–Z)</option>
             <option value="amount_desc">Maior valor</option>
@@ -654,95 +857,108 @@ export default function Billing({ user }: { user: UserWithPlan }) {
         </label>
       </div>
 
-      <div className="billing-summary" aria-label="Resumo do mês selecionado">
-        <div>
-          <div><span>Recebido ({formatMonthLabel(selectedMonth)})</span><span className="block text-xs opacity-80">{monthUnifiedPaidItems.length} lançamento(s) · Mensalidades: {money(monthMensalidadesPaidTotal)} · Agenda: {money(monthAgendaPaidTotal)}</span></div>
-          <strong>{money(monthPaidTotal)}</strong>
+      <div className="lb-cfg-kpi-grid" aria-label="Resumo do mês selecionado">
+        <div className="lb-cfg-kpi">
+          <span className="lb-cfg-kpi-label">Recebido · {formatMonthLabel(selectedMonth)}</span>
+          <strong className="lb-cfg-kpi-value">{money(monthPaidTotal)}</strong>
+          <span className="lb-cfg-kpi-sub">{monthUnifiedPaidItems.length} lançamento(s) · Mensalidades: {money(monthMensalidadesPaidTotal)} · Agenda: {money(monthAgendaPaidTotal)}</span>
         </div>
-        <div>
-          <div><span>Por perfil no mês</span><span className="block text-xs opacity-80">Atletas: {money(monthAthletesTotal)} ({monthAthletesUnified.length}) · Treinadores: {money(monthCoachesTotal)} ({monthCoachesUnified.length})</span></div>
-          <strong>{money(monthAthletesTotal + monthCoachesTotal)}</strong>
+        <div className="lb-cfg-kpi is-neutral">
+          <span className="lb-cfg-kpi-label">Por perfil no mês</span>
+          <strong className="lb-cfg-kpi-value">{money(monthAthletesTotal + monthCoachesTotal)}</strong>
+          <span className="lb-cfg-kpi-sub">Atletas: {money(monthAthletesTotal)} ({monthAthletesUnified.length}) · Treinadores: {money(monthCoachesTotal)} ({monthCoachesUnified.length})</span>
         </div>
-        <div>
-          <div><span>Em aberto ({formatMonthLabel(selectedMonth)})</span><span className="block text-xs opacity-80">Mensalidades: {money(monthPendingInvoicesTotal)} · Agenda: {money(monthAgendaOpenTotal)}</span></div>
-          <strong>{money(monthPendingTotal)}</strong>
+        <div className={`lb-cfg-kpi ${monthPendingTotal>0?'is-warn':'is-neutral'}`}>
+          <span className="lb-cfg-kpi-label">Em aberto · {formatMonthLabel(selectedMonth)}</span>
+          <strong className="lb-cfg-kpi-value">{money(monthPendingTotal)}</strong>
+          <span className="lb-cfg-kpi-sub">Mensalidades: {money(monthPendingInvoicesTotal)} · Agenda: {money(monthAgendaOpenTotal)}</span>
         </div>
       </div>
 
       {monthStatus!=='pending' && <div className="space-y-4">
-        <h3 className="text-lg font-bold">Quem pagou · {formatMonthLabel(selectedMonth)} ({monthUnifiedPaidItems.length})</h3>
-        {!monthUnifiedPaidItems.length && <p className="text-sm opacity-80">Nenhum pagamento ou fechamento registrado para os filtros selecionados.</p>}
-        {monthAudience==='all' && monthAthletesUnified.length>0 && <div className="space-y-2">
-          <h4 className="font-bold text-green-300">Atletas ({monthAthletesUnified.length} · {money(monthAthletesTotal)}) — Mensalidades: {money(monthAthletesMensalidadesTotal)} · Agenda: {money(monthAgendaPaidTotal)}</h4>
-          <div className="space-y-2">{monthAthletesUnified.map(renderUnifiedPaidItem)}</div>
+        <h3 className="lb-cfg-section-title">Quem pagou · {formatMonthLabel(selectedMonth)} ({monthUnifiedPaidItems.length})</h3>
+        {!monthUnifiedPaidItems.length && <p className="lb-cfg-hint py-4 text-center">Nenhum pagamento ou fechamento registrado para os filtros selecionados.</p>}
+        {monthAudience==='all' && monthAthletesUnified.length>0 && <div className="space-y-2.5">
+          <p className="lb-cfg-section-kicker tabular-nums">Atletas ({monthAthletesUnified.length} · {money(monthAthletesTotal)}) · Mensalidades: {money(monthAthletesMensalidadesTotal)} · Agenda: {money(monthAgendaPaidTotal)}</p>
+          <div className="space-y-2.5">{monthAthletesUnified.map(renderUnifiedPaidItem)}</div>
         </div>}
-        {monthAudience==='all' && monthCoachesUnified.length>0 && <div className="space-y-2">
-          <h4 className="font-bold text-green-300">Treinadores ({monthCoachesUnified.length} · {money(monthCoachesTotal)})</h4>
-          <div className="space-y-2">{monthCoachesUnified.map(renderUnifiedPaidItem)}</div>
+        {monthAudience==='all' && monthCoachesUnified.length>0 && <div className="space-y-2.5">
+          <p className="lb-cfg-section-kicker tabular-nums">Treinadores ({monthCoachesUnified.length} · {money(monthCoachesTotal)})</p>
+          <div className="space-y-2.5">{monthCoachesUnified.map(renderUnifiedPaidItem)}</div>
         </div>}
-        {monthAudience!=='all' && <div className="space-y-2">{monthUnifiedPaidItems.map(renderUnifiedPaidItem)}</div>}
+        {monthAudience!=='all' && <div className="space-y-2.5">{monthUnifiedPaidItems.map(renderUnifiedPaidItem)}</div>}
       </div>}
 
-      {monthStatus!=='paid' && data?.admin && <div className="space-y-3 pt-2 border-t border-slate-600">
-        <h3 className="text-lg font-bold">Em aberto / pendentes · {formatMonthLabel(selectedMonth)} ({monthPendingInvoices.length + monthAgendaOpenGroups.length})</h3>
-        {!monthPendingInvoices.length && !monthAgendaOpenGroups.length && <p className="text-sm opacity-80">Nenhuma cobrança pendente ou aula em aberto neste período.</p>}
+      {monthStatus!=='paid' && data?.admin && <div className="space-y-3 pt-4 lb-cfg-divider">
+        <h3 className="lb-cfg-section-title">Em aberto / pendentes · {formatMonthLabel(selectedMonth)} ({monthPendingInvoices.length + monthAgendaOpenGroups.length})</h3>
+        {!monthPendingInvoices.length && !monthAgendaOpenGroups.length && <p className="lb-cfg-hint py-4 text-center">Nenhuma cobrança pendente ou aula em aberto neste período.</p>}
 
-        {monthAgendaOpenGroups.length>0 && <div className="space-y-2">
-          <h4 className="font-bold text-amber-300">Aulas realizadas na Agenda sem fechamento ({monthAgendaOpenGroups.length} aluno(s) · {money(monthAgendaOpenTotal)})</h4>
+        {monthAgendaOpenGroups.length>0 && <div className="space-y-2.5">
+          <p className="lb-cfg-section-kicker tabular-nums">Aulas realizadas na Agenda sem fechamento ({monthAgendaOpenGroups.length} aluno(s) · {money(monthAgendaOpenTotal)})</p>
           {monthAgendaOpenGroups.map(g=>{
             const shortDates=g.dates.slice(0,6).map(d=>day(d).slice(0,5)).join(', ');
             const moreCount=Math.max(0,g.dates.length-6);
-            return <article key={g.groupKey} className="border border-amber-600/60 rounded-xl p-4 space-y-2">
-              <div className="billing-toolbar">
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h4 className="text-lg font-bold">{g.studentName}</h4>
-                    <span className="text-xs font-bold px-2 py-0.5 rounded bg-amber-900/60 text-amber-200 border border-amber-600/60">Agenda · {g.sessionsCount} aula(s) OK em aberto</span>
-                  </div>
-                  <p className="text-sm opacity-80">Datas: {shortDates}{moreCount>0?` (+${moreCount})`:''}</p>
+            return <article key={g.groupKey} className="lb-cfg-item is-warn">
+              <div className="lb-cfg-item-head">
+                <div className="min-w-0 flex-1">
+                  <h4 className="lb-cfg-item-title">{g.studentName}</h4>
+                  <p className="lb-cfg-item-sub">Agenda · {g.sessionsCount} aula(s) OK em aberto</p>
                 </div>
-                <strong className="text-lg">{money(g.amountCents)}</strong>
+                <div className="lb-cfg-item-amount">
+                  <span>{money(g.amountCents)}</span>
+                </div>
               </div>
-              <div className="billing-actions">
-                <Link to={`/hub?tab=agenda&agendaTab=closing&month=${g.month}`} className="billing-primary inline-flex items-center justify-center">Fechar na Agenda</Link>
+              <div className="lb-cfg-meta">
+                <span>Datas: {shortDates}{moreCount>0?` (+${moreCount})`:''}</span>
+              </div>
+              <div className="lb-cfg-item-actions">
+                <Link to={`/hub?tab=agenda&agendaTab=closing&month=${g.month}`} className="lb-cfg-btn is-sm is-primary">Fechar na Agenda</Link>
               </div>
             </article>;
           })}
         </div>}
 
         {otherMonthsAgendaOpenSummary.count>0 && (
-          <p className="text-xs text-amber-200 bg-amber-950/50 border border-amber-700/60 rounded-lg p-3">
-            Há também {otherMonthsAgendaOpenSummary.count} aula(s) OK em aberto na Agenda em outros meses ({money(otherMonthsAgendaOpenSummary.cents)}). Selecione “Todos os meses” acima ou <Link to={`/hub?tab=agenda&agendaTab=closing&month=${activeAgendaMonth}`} className="underline font-bold">abra o Fechamento da Agenda</Link> para incluir no fechamento.
+          <p className="lb-cfg-banner is-warn">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>
+              Há também {otherMonthsAgendaOpenSummary.count} aula(s) OK em aberto na Agenda em outros meses ({money(otherMonthsAgendaOpenSummary.cents)}). Selecione “Todos os meses” acima ou <Link to={`/hub?tab=agenda&agendaTab=closing&month=${activeAgendaMonth}`} className="underline font-bold">abra o Fechamento da Agenda</Link> para incluir no fechamento.
+            </span>
           </p>
         )}
 
-        {monthPendingInvoices.length>0 && <div className="space-y-2">
-          {monthAgendaOpenGroups.length>0 && <h4 className="font-bold text-slate-200 pt-1">Cobranças pendentes de Mensalidades ({monthPendingInvoices.length} · {money(monthPendingInvoicesTotal)})</h4>}
+        {monthPendingInvoices.length>0 && <div className="space-y-2.5">
+          {monthAgendaOpenGroups.length>0 && <p className="lb-cfg-section-kicker pt-1 tabular-nums">Cobranças pendentes de Mensalidades ({monthPendingInvoices.length} · {money(monthPendingInvoicesTotal)})</p>}
           {monthPendingInvoices.map(i=>{
             const aud=subAudienceMap.get(i.subscription_id)||'athlete';
-            return <article key={i.id} className="border border-slate-600 rounded-xl p-4 space-y-2">
-              <div className="billing-toolbar">
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h4 className="text-lg font-bold">{i.username}</h4>
-                    <span className="text-xs font-bold px-2 py-0.5 rounded bg-slate-700 text-slate-100">Mensalidade · {aud==='coach'?'Treinador':'Atleta'}</span>
-                  </div>
-                  <p className="text-sm opacity-80">{i.plan_name}</p>
+            return <article key={i.id} className="lb-cfg-item is-warn">
+              <div className="lb-cfg-item-head">
+                <div className="min-w-0 flex-1">
+                  <h4 className="lb-cfg-item-title">{i.username}</h4>
+                  <p className="lb-cfg-item-sub">Mensalidade · {aud==='coach'?'Treinador':'Atleta'} · {i.plan_name}</p>
                 </div>
-                <strong className="text-lg">{money(i.amount_cents)}</strong>
+                <div className="lb-cfg-item-amount">
+                  <span>{money(i.amount_cents)}</span>
+                </div>
               </div>
-              <p className="text-sm">Início: {day(i.period_start)} · <strong>Vencimento: {day(i.period_end)}</strong> · {i.due_on<today()?'Vencida':'Pendente'}</p>
-              <div className="billing-actions">
-                <button type="button" disabled={busy} className="billing-primary" onClick={()=>openReceiving(i)}>Registrar recebimento</button>
-                <button type="button" disabled={busy} className="billing-secondary" onClick={()=>openCancelModal({type:'invoice',id:i.id,title:`Cancelar cobrança de ${i.username}`,subtitle:`${i.plan_name} · ${money(i.amount_cents)}`,description:'A cobrança será marcada como cancelada e sairá das pendências em aberto.'})}>Cancelar cobrança</button>
+              <div className="lb-cfg-meta">
+                <span className={i.due_on<today()?'is-err':'is-warn'}>{i.due_on<today()?'Vencida':'Pendente'}</span>
+                <span aria-hidden="true">·</span>
+                <span>Início: {day(i.period_start)}</span>
+                <span aria-hidden="true">·</span>
+                <span>Vencimento: <strong>{day(i.period_end)}</strong></span>
+              </div>
+              <div className="lb-cfg-item-actions">
+                <button type="button" disabled={busy} className="lb-cfg-btn is-sm is-primary is-mobile-grow" onClick={()=>openReceiving(i)}>Registrar recebimento</button>
+                <button type="button" disabled={busy} className="lb-cfg-btn is-sm is-danger is-trailing" onClick={()=>openCancelModal({type:'invoice',id:i.id,title:`Cancelar cobrança de ${i.username}`,subtitle:`${i.plan_name} · ${money(i.amount_cents)}`,description:'A cobrança será marcada como cancelada e sairá das pendências em aberto.'})}>Cancelar cobrança</button>
               </div>
             </article>;
           })}
         </div>}
       </div>}
 
-      {voidedEntries.length>0 && <details className="pt-2 border-t border-slate-600"><summary className="cursor-pointer text-sm font-bold opacity-80">Lançamentos cancelados no período ({voidedEntries.length})</summary><div className="space-y-2 pt-3">{voidedEntries.map(e=><div key={e.id} className="text-sm opacity-75 border border-slate-700 rounded-lg p-3">CANCELADO · {e.username} · {money(e.amount_cents)} · {day(entryDateIso(e))} · {methodLabels[e.method]||e.method} · {e.reason}</div>)}</div></details>}
-      {paidEntriesAllForMonth.length===0&&monthAgendaClosings.length===0&&monthPendingInvoices.length===0&&monthAgendaOpenGroups.length===0&&selectedMonth!=='all'&&<p className="text-xs opacity-70">Dica: use os botões de mês acima para navegar entre meses anteriores ou futuros.</p>}
+      {voidedEntries.length>0 && <details className="pt-4 lb-cfg-divider"><summary className="cursor-pointer text-sm font-bold opacity-80">Lançamentos cancelados no período ({voidedEntries.length})</summary><div className="space-y-2 pt-3">{voidedEntries.map(e=><div key={e.id} className="lb-cfg-item is-muted text-xs">{`CANCELADO · ${e.username} · ${money(e.amount_cents)} · ${day(entryDateIso(e))} · ${methodLabels[e.method]||e.method} · ${e.reason}`}</div>)}</div></details>}
+      {paidEntriesAllForMonth.length===0&&monthAgendaClosings.length===0&&monthPendingInvoices.length===0&&monthAgendaOpenGroups.length===0&&selectedMonth!=='all'&&<p className="lb-cfg-hint text-center">Dica: use as setas de mês acima para navegar entre meses anteriores ou futuros.</p>}
     </section>
 
     {data?.admin && showSetup && (
@@ -760,17 +976,19 @@ export default function Billing({ user }: { user: UserWithPlan }) {
     {data?.admin && creatingPlan && (
       <BillingModal title="Novo pacote cadastrado" subtitle="Deixe o valor em branco para definir um valor combinado individualmente por atleta." error={error} onClose={closeAllModals}>
         <form className="space-y-3" onSubmit={createPlan}>
-          <label className="block">Nome do pacote<input name="name" required maxLength={100} placeholder="Ex.: Treinamento Personalizado" className="billing-field w-full"/></label>
-          <label className="block">Público<select name="audience" defaultValue="athlete" className="billing-field w-full"><option value="athlete">Aluno</option><option value="coach">Treinador</option></select></label>
-          <label className="block">Duração padrão<select value={newPlanPeriod} onChange={e=>setNewPlanPeriod(e.target.value as any)} className="billing-field w-full"><option value="monthly">Mensal</option><option value="quarterly">Trimestral</option><option value="half_year">Semestral</option><option value="yearly">Anual</option><option value="periodization">Por periodização</option><option value="custom">Dias personalizados</option></select></label>
-          {newPlanPeriod==='custom'&&<label className="block">Duração em dias<input name="days" type="number" min="1" max="366" required defaultValue={30} className="billing-field w-full"/></label>}
-          <label className="block">Valor fixo (R$) — opcional<input name="price" type="text" inputMode="decimal" defaultValue="" placeholder="Deixe vazio para combinar o valor por atleta" className="billing-field w-full"/></label>
-          <p className="text-sm opacity-80">Deixe em branco para não prender o plano a um valor fixo.</p>
-          <label className="block">Tolerância em dias<input name="grace" type="number" min="0" max="30" required defaultValue={3} className="billing-field w-full"/></label>
-          <label className="block">Limite de atletas (opcional para treinador)<input name="limit" type="number" min="1" className="billing-field w-full"/></label>
-          <label className="block">Entregas<textarea name="deliveries" maxLength={5000} rows={3} className="billing-field w-full"/></label>
-          <label className="block">Recursos<textarea name="resources" maxLength={5000} rows={3} className="billing-field w-full"/></label>
-          <div className="billing-actions"><button disabled={busy} className="billing-primary">Salvar pacote</button><button type="button" disabled={busy} className="billing-secondary" onClick={closeAllModals}>Cancelar</button></div>
+          <label className="lb-cfg-label">Nome do pacote<input name="name" required maxLength={100} placeholder="Ex.: Treinamento Personalizado" className="lb-cfg-field"/></label>
+          <label className="lb-cfg-label">Público<select name="audience" defaultValue="athlete" className="lb-cfg-field"><option value="athlete">Aluno</option><option value="coach">Treinador</option></select></label>
+          <label className="lb-cfg-label">Duração padrão<select value={newPlanPeriod} onChange={e=>setNewPlanPeriod(e.target.value as any)} className="lb-cfg-field"><option value="monthly">Mensal</option><option value="quarterly">Trimestral</option><option value="half_year">Semestral</option><option value="yearly">Anual</option><option value="periodization">Por periodização</option><option value="custom">Dias personalizados</option></select></label>
+          {newPlanPeriod==='custom'&&<label className="lb-cfg-label">Duração em dias<input name="days" type="number" min="1" max="366" required defaultValue={30} className="lb-cfg-field"/></label>}
+          <label className="lb-cfg-label">Valor fixo (R$) — opcional<input name="price" type="text" inputMode="decimal" defaultValue="" placeholder="Deixe vazio para combinar o valor por atleta" className="lb-cfg-field"/></label>
+          <p className="lb-cfg-hint">Deixe em branco para não prender o plano a um valor fixo.</p>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <label className="lb-cfg-label">Tolerância em dias<input name="grace" type="number" min="0" max="30" required defaultValue={3} className="lb-cfg-field"/></label>
+            <label className="lb-cfg-label">Limite de atletas (opcional)<input name="limit" type="number" min="1" className="lb-cfg-field"/></label>
+          </div>
+          <label className="lb-cfg-label">Entregas<textarea name="deliveries" maxLength={5000} rows={3} className="lb-cfg-field"/></label>
+          <label className="lb-cfg-label">Recursos<textarea name="resources" maxLength={5000} rows={3} className="lb-cfg-field"/></label>
+          <div className="flex flex-wrap gap-2.5 pt-2"><button disabled={busy} className="lb-cfg-btn is-primary is-mobile-grow">Salvar pacote</button><button type="button" disabled={busy} className="lb-cfg-btn is-secondary" onClick={closeAllModals}>Cancelar</button></div>
         </form>
       </BillingModal>
     )}
@@ -778,15 +996,17 @@ export default function Billing({ user }: { user: UserWithPlan }) {
     {data?.admin && editingPlan && (
       <BillingModal title={`Editar ${editingPlan.name}`} subtitle={editingPlan.audience==='coach'?'Treinador':'Aluno'} error={error} onClose={closeAllModals}>
         <form key={editingPlan.id} className="space-y-3" onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);const rawPrice=String(f.get('price')||'').trim();const parsedPrice=rawPrice===''?0:parseMoneyToCents(rawPrice);if(parsedPrice===null){setError('Informe um valor válido ou deixe em branco para plano sem valor fixo.');return;}void manage('plans',editingPlan.id,'edit',{name:f.get('name'),audience:f.get('audience'),priceCents:parsedPrice,durationDays:Number(f.get('days')),graceDays:Number(f.get('grace')),athleteLimit:f.get('limit')?Number(f.get('limit')):null,deliveries:f.get('deliveries'),resources:f.get('resources'),reason:f.get('reason')});}}>
-          <label className="block">Nome<input name="name" type="text" defaultValue={editingPlan.name} className="billing-field w-full"/></label>
-          <label className="block">Valor fixo R$ — opcional (deixe vazio para sem valor fixo)<input name="price" type="text" inputMode="decimal" defaultValue={editingPlan.price_cents>0?formatInputMoney(editingPlan.price_cents):''} placeholder="Sem valor fixo (combinado por atleta)" className="billing-field w-full"/></label>
-          {[['days','Duração em dias',editingPlan.duration_days,'number'],['grace','Tolerância em dias',editingPlan.grace_days,'number'],['limit','Limite de atletas',editingPlan.athlete_limit??'','number']].map(([name,label,value,type])=><label key={String(name)} className="block">{label}<input name={String(name)} type={String(type)} step="1" defaultValue={value} className="billing-field w-full"/></label>)}
-          <label className="block">Público<select name="audience" defaultValue={editingPlan.audience} className="billing-field w-full"><option value="athlete">Aluno</option><option value="coach">Treinador</option></select></label>
-          <label className="block">Entregas<textarea name="deliveries" defaultValue={editingPlan.deliveries} maxLength={5000} rows={3} className="billing-field w-full"/></label>
-          <label className="block">Recursos<textarea name="resources" defaultValue={editingPlan.resources} maxLength={5000} rows={3} className="billing-field w-full"/></label>
-          <label className="block">Motivo da edição<input name="reason" required maxLength={500} placeholder="Motivo da edição" className="billing-field w-full"/></label>
-          <p className="text-sm opacity-80">Se o valor ficar em branco, o pacote permanece sem valor fixo e você informa o valor combinado com cada atleta. Recebimentos e vencimentos anteriores são preservados.</p>
-          <div className="billing-actions"><button disabled={busy} className="billing-primary">Confirmar edição</button><button type="button" disabled={busy} onClick={closeAllModals} className="billing-secondary">Cancelar</button></div>
+          <label className="lb-cfg-label">Nome<input name="name" type="text" defaultValue={editingPlan.name} className="lb-cfg-field"/></label>
+          <label className="lb-cfg-label">Valor fixo R$ — opcional<input name="price" type="text" inputMode="decimal" defaultValue={editingPlan.price_cents>0?formatInputMoney(editingPlan.price_cents):''} placeholder="Sem valor fixo (combinado por atleta)" className="lb-cfg-field"/></label>
+          <div className="grid sm:grid-cols-3 gap-3">
+            {[['days','Duração (dias)',editingPlan.duration_days,'number'],['grace','Tolerância (dias)',editingPlan.grace_days,'number'],['limit','Limite de atletas',editingPlan.athlete_limit??'','number']].map(([name,label,value,type])=><label key={String(name)} className="lb-cfg-label">{label}<input name={String(name)} type={String(type)} step="1" defaultValue={value} className="lb-cfg-field"/></label>)}
+          </div>
+          <label className="lb-cfg-label">Público<select name="audience" defaultValue={editingPlan.audience} className="lb-cfg-field"><option value="athlete">Aluno</option><option value="coach">Treinador</option></select></label>
+          <label className="lb-cfg-label">Entregas<textarea name="deliveries" defaultValue={editingPlan.deliveries} maxLength={5000} rows={3} className="lb-cfg-field"/></label>
+          <label className="lb-cfg-label">Recursos<textarea name="resources" defaultValue={editingPlan.resources} maxLength={5000} rows={3} className="lb-cfg-field"/></label>
+          <label className="lb-cfg-label">Motivo da edição<input name="reason" required maxLength={500} placeholder="Motivo da edição" className="lb-cfg-field"/></label>
+          <p className="lb-cfg-hint">Se o valor ficar em branco, o pacote permanece sem valor fixo e você informa o valor combinado com cada atleta. Recebimentos e vencimentos anteriores são preservados.</p>
+          <div className="flex flex-wrap gap-2.5 pt-2"><button disabled={busy} className="lb-cfg-btn is-primary is-mobile-grow">Confirmar edição</button><button type="button" disabled={busy} onClick={closeAllModals} className="lb-cfg-btn is-secondary">Cancelar</button></div>
         </form>
       </BillingModal>
     )}
@@ -794,10 +1014,10 @@ export default function Billing({ user }: { user: UserWithPlan }) {
     {dateEdit && (
       <BillingModal title={dateEdit.label} subtitle={dateEdit.subtitle} error={error} onClose={closeAllModals}>
         <form id="date-editor" key={dateEdit.entity+dateEdit.action+dateEdit.id} className="space-y-3" onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);if(dateEdit.action==='edit'){void manage('subscriptions',dateEdit.id,'edit',{validUntil:f.get('date'),reason:f.get('reason')});}else{void manage(dateEdit.entity,dateEdit.id,'date',{date:f.get('date'),reason:f.get('reason')});}}}>
-          <label className="block">{dateEdit.action==='edit'?'Novo vencimento do plano (DD/MM/AAAA)':'Data correta (DD/MM/AAAA)'}<BrazilianDateInput name="date" required defaultValue={dateEdit.date} className="billing-field w-full"/></label>
-          <label className="block">Motivo da correção<input name="reason" required maxLength={500} defaultValue="Correção de data" className="billing-field w-full"/></label>
-          <p className="text-sm opacity-80">{dateEdit.action==='edit'?'Ajusta diretamente a data de vencimento do plano deste aluno.':'Ajusta esta data sem alterar o vencimento do plano. Use “Editar vencimento” para alterar a validade.'}</p>
-          <div className="billing-actions"><button disabled={busy} className="billing-primary">Salvar data</button><button type="button" disabled={busy} className="billing-secondary" onClick={closeAllModals}>Cancelar</button></div>
+          <div className="lb-cfg-label">{dateEdit.action==='edit'?'Novo vencimento do plano (DD/MM/AAAA)':'Data correta (DD/MM/AAAA)'}<BrazilianDateInput name="date" required defaultValue={dateEdit.date} className="lb-cfg-field"/></div>
+          <label className="lb-cfg-label">Motivo da correção<input name="reason" required maxLength={500} defaultValue="Correção de data" className="lb-cfg-field"/></label>
+          <p className="lb-cfg-hint">{dateEdit.action==='edit'?'Ajusta diretamente a data de vencimento do plano deste aluno.':'Ajusta esta data sem alterar o vencimento do plano. Use “Editar vencimento” para alterar a validade.'}</p>
+          <div className="flex flex-wrap gap-2.5 pt-2"><button disabled={busy} className="lb-cfg-btn is-primary is-mobile-grow">Salvar data</button><button type="button" disabled={busy} className="lb-cfg-btn is-secondary" onClick={closeAllModals}>Cancelar</button></div>
         </form>
       </BillingModal>
     )}
@@ -812,12 +1032,12 @@ export default function Billing({ user }: { user: UserWithPlan }) {
           void manage('entries',editingEntry.id,'edit',{date:entryDate,amountCents,method:entryMethod,reason:entryReason.trim()||'Correção de lançamento'});
         }}>
           <div className="grid sm:grid-cols-2 gap-4">
-            <label className="block">Data em que recebeu (DD/MM/AAAA)<BrazilianDateInput required value={entryDate} onChange={setEntryDate} className="billing-field w-full"/></label>
-            <label className="block">Valor recebido (R$)<input required inputMode="decimal" value={entryAmount} onChange={e=>setEntryAmount(e.target.value)} className="billing-field w-full"/></label>
+            <div className="lb-cfg-label">Data em que recebeu (DD/MM/AAAA)<BrazilianDateInput required value={entryDate} onChange={setEntryDate} className="lb-cfg-field"/></div>
+            <label className="lb-cfg-label">Valor recebido (R$)<input required inputMode="decimal" value={entryAmount} onChange={e=>setEntryAmount(e.target.value)} className="lb-cfg-field"/></label>
           </div>
-          <label className="block">Forma de pagamento<select value={entryMethod} onChange={e=>setEntryMethod(e.target.value)} className="billing-field w-full"><option value="pix">Pix</option><option value="cash">Dinheiro</option><option value="transfer">Transferência</option><option value="payment_link">Link de pagamento</option><option value="courtesy">Cortesia (R$ 0)</option><option value="trial">Teste (R$ 0)</option></select></label>
-          <label className="block">Motivo / observação<input required maxLength={500} value={entryReason} onChange={e=>setEntryReason(e.target.value)} className="billing-field w-full"/></label>
-          <div className="billing-actions"><button disabled={busy} className="billing-primary">Salvar alterações</button><button type="button" disabled={busy} className="billing-secondary" onClick={closeAllModals}>Cancelar</button></div>
+          <label className="lb-cfg-label">Forma de pagamento<select value={entryMethod} onChange={e=>setEntryMethod(e.target.value)} className="lb-cfg-field"><option value="pix">Pix</option><option value="cash">Dinheiro</option><option value="transfer">Transferência</option><option value="payment_link">Link de pagamento</option><option value="courtesy">Cortesia (R$ 0)</option><option value="trial">Teste (R$ 0)</option></select></label>
+          <label className="lb-cfg-label">Motivo / observação<input required maxLength={500} value={entryReason} onChange={e=>setEntryReason(e.target.value)} className="lb-cfg-field"/></label>
+          <div className="flex flex-wrap gap-2.5 pt-2"><button disabled={busy} className="lb-cfg-btn is-primary is-mobile-grow">Salvar alterações</button><button type="button" disabled={busy} className="lb-cfg-btn is-secondary" onClick={closeAllModals}>Cancelar</button></div>
         </form>
       </BillingModal>
     )}
@@ -832,11 +1052,11 @@ export default function Billing({ user }: { user: UserWithPlan }) {
           void invoiceAction(issuing.id,'issue',{amountCents,periodStart:issueStart,periodEnd:issueEnd,dueOn:issueEnd});
         }}>
           <div className="grid sm:grid-cols-2 gap-4">
-            <label className="block">Início do período<BrazilianDateInput required value={issueStart} onChange={v=>{setIssueStart(v);const next=suggestDueDate(v,durationKey(issuing));if(next)setIssueEnd(next);}} className="billing-field w-full"/></label>
-            <label className="block">Vencimento do plano<BrazilianDateInput required min={issueStart} value={issueEnd} onChange={setIssueEnd} className="billing-field w-full"/></label>
+            <div className="lb-cfg-label">Início do período<BrazilianDateInput required value={issueStart} onChange={v=>{setIssueStart(v);const next=suggestDueDate(v,durationKey(issuing));if(next)setIssueEnd(next);}} className="lb-cfg-field"/></div>
+            <div className="lb-cfg-label">Vencimento do plano<BrazilianDateInput required min={issueStart} value={issueEnd} onChange={setIssueEnd} className="lb-cfg-field"/></div>
           </div>
-          <label className="block">Valor combinado para esta cobrança (R$)<input required inputMode="decimal" value={issueAmount} onChange={e=>setIssueAmount(e.target.value)} placeholder="Ex.: 350,00 (ou 0,00 para cortesia)" className="billing-field w-full"/></label>
-          <div className="billing-actions"><button disabled={busy} className="billing-primary">Gerar cobrança</button><button type="button" disabled={busy} className="billing-secondary" onClick={closeAllModals}>Cancelar</button></div>
+          <label className="lb-cfg-label">Valor combinado para esta cobrança (R$)<input required inputMode="decimal" value={issueAmount} onChange={e=>setIssueAmount(e.target.value)} placeholder="Ex.: 350,00 (ou 0,00 para cortesia)" className="lb-cfg-field"/></label>
+          <div className="flex flex-wrap gap-2.5 pt-2"><button disabled={busy} className="lb-cfg-btn is-primary is-mobile-grow">Gerar cobrança</button><button type="button" disabled={busy} className="lb-cfg-btn is-secondary" onClick={closeAllModals}>Cancelar</button></div>
         </form>
       </BillingModal>
     )}
@@ -851,15 +1071,15 @@ export default function Billing({ user }: { user: UserWithPlan }) {
           void invoiceAction(receiving.id,'receive',{paidOn:f.get('paidOn'),method:receiveMethod,note:f.get('note'),confirmed:f.get('confirmed')==='on',amountCents:parsedReceiveCents,periodEnd:receivePeriodEnd});
         }}>
           <div className="grid sm:grid-cols-2 gap-4">
-            <label className="block">Data em que recebeu o pagamento<BrazilianDateInput required name="paidOn" defaultValue={today()} max={today()} className="billing-field w-full"/></label>
-            <label className="block">Vencimento do plano<BrazilianDateInput required min={receiving.period_start} value={receivePeriodEnd} onChange={setReceivePeriodEnd} className="billing-field w-full"/></label>
+            <div className="lb-cfg-label">Data em que recebeu o pagamento<BrazilianDateInput required name="paidOn" defaultValue={today()} max={today()} className="lb-cfg-field"/></div>
+            <div className="lb-cfg-label">Vencimento do plano<BrazilianDateInput required min={receiving.period_start} value={receivePeriodEnd} onChange={setReceivePeriodEnd} className="lb-cfg-field"/></div>
           </div>
-          <p className="text-sm opacity-80">A data do recebimento pode ser diferente do início e do vencimento do plano.</p>
-          <label className="block">Valor combinado / recebido (R$)<input required inputMode="decimal" value={receiveAmount} onChange={e=>setReceiveAmount(e.target.value)} placeholder="Ex.: 350,00" className="billing-field w-full"/></label>
-          <label className="block">Forma de pagamento<select name="method" value={receiveMethod} onChange={e=>setReceiveMethod(e.target.value)} className="billing-field w-full"><option value="pix">Pix</option><option value="cash">Dinheiro</option><option value="transfer">Transferência</option><option value="payment_link">Link de pagamento (já recebido)</option>{parsedReceiveCents===0&&<><option value="courtesy">Cortesia</option><option value="trial">Teste</option></>}</select></label>
-          <label className="block">Observação<input name="note" maxLength={500} className="billing-field w-full"/></label>
-          <label className="flex gap-3 items-center"><input required type="checkbox" name="confirmed"/><span>Confirmo o recebimento integral de {parsedReceiveCents!==null?money(parsedReceiveCents):'valor informado'}.</span></label>
-          <div className="billing-actions"><button disabled={busy} className="billing-primary">Confirmar recebimento</button><button disabled={busy} type="button" className="billing-secondary" onClick={closeAllModals}>Cancelar</button></div>
+          <p className="lb-cfg-hint">A data do recebimento pode ser diferente do início e do vencimento do plano.</p>
+          <label className="lb-cfg-label">Valor combinado / recebido (R$)<input required inputMode="decimal" value={receiveAmount} onChange={e=>setReceiveAmount(e.target.value)} placeholder="Ex.: 350,00" className="lb-cfg-field"/></label>
+          <label className="lb-cfg-label">Forma de pagamento<select name="method" value={receiveMethod} onChange={e=>setReceiveMethod(e.target.value)} className="lb-cfg-field"><option value="pix">Pix</option><option value="cash">Dinheiro</option><option value="transfer">Transferência</option><option value="payment_link">Link de pagamento (já recebido)</option>{parsedReceiveCents===0&&<><option value="courtesy">Cortesia</option><option value="trial">Teste</option></>}</select></label>
+          <label className="lb-cfg-label">Observação<input name="note" maxLength={500} className="lb-cfg-field"/></label>
+          <label className="flex gap-3 items-start text-sm cursor-pointer"><input required type="checkbox" name="confirmed" className="mt-1"/><span>Confirmo o recebimento integral de {parsedReceiveCents!==null?money(parsedReceiveCents):'valor informado'}.</span></label>
+          <div className="flex flex-wrap gap-2.5 pt-2"><button disabled={busy} className="lb-cfg-btn is-primary is-mobile-grow">Confirmar recebimento</button><button disabled={busy} type="button" className="lb-cfg-btn is-secondary" onClick={closeAllModals}>Cancelar</button></div>
         </form>
       </BillingModal>
     )}
@@ -867,14 +1087,14 @@ export default function Billing({ user }: { user: UserWithPlan }) {
     {data?.admin && activeManagingSub && (
       <BillingModal title={`Gerenciar assinatura · ${activeManagingSub.username}`} subtitle={`${activeManagingSub.plan_name} · ${activeManagingSub.audience==='coach'?'Treinador':'Aluno'} · Vence em ${day(activeManagingSub.valid_until)}`} error={error} onClose={closeAllModals}>
         <div className="space-y-5">
-          <div className="flex flex-wrap gap-3">
-            <button type="button" disabled={busy} className="billing-secondary" onClick={()=>openDateEditor({entity:"subscriptions",action:"date",id:activeManagingSub.id,date:localIso(activeManagingSub.registered_on)||today(),label:`Editar início do plano de ${activeManagingSub.username}`,subtitle:activeManagingSub.plan_name})}>Editar início do plano</button>
-            <button type="button" disabled={busy} className="billing-secondary" onClick={()=>openDateEditor({entity:"subscriptions",action:"edit",id:activeManagingSub.id,date:localIso(activeManagingSub.valid_until)||today(),label:`Editar vencimento do plano de ${activeManagingSub.username}`,subtitle:activeManagingSub.plan_name})}>Editar vencimento do plano</button>
+          <div className="flex flex-wrap gap-2.5">
+            <button type="button" disabled={busy} className="lb-cfg-btn is-sm is-ok" onClick={()=>openDateEditor({entity:"subscriptions",action:"date",id:activeManagingSub.id,date:localIso(activeManagingSub.registered_on)||today(),label:`Editar início do plano de ${activeManagingSub.username}`,subtitle:activeManagingSub.plan_name})}>Editar início do plano</button>
+            <button type="button" disabled={busy} className="lb-cfg-btn is-sm is-ok" onClick={()=>openDateEditor({entity:"subscriptions",action:"edit",id:activeManagingSub.id,date:localIso(activeManagingSub.valid_until)||today(),label:`Editar vencimento do plano de ${activeManagingSub.username}`,subtitle:activeManagingSub.plan_name})}>Editar vencimento do plano</button>
           </div>
 
-          {activeManagingPending&&<p className="text-sm text-amber-200">Há uma cobrança pendente de {money(activeManagingPending.amount_cents)}. Para baixar essa cobrança diretamente, clique em “Registrar recebimento”.</p>}
+          {activeManagingPending&&<p className="lb-cfg-banner is-warn">Há uma cobrança pendente de {money(activeManagingPending.amount_cents)}. Para baixar essa cobrança diretamente, clique em “Registrar recebimento”.</p>}
 
-          <form className="space-y-3 border-t border-slate-600 pt-4" onSubmit={e=>{
+          <form className="space-y-3 lb-cfg-divider pt-4" onSubmit={e=>{
             e.preventDefault();
             const f=new FormData(e.currentTarget);
             const amountCents=parseMoneyToCents(String(f.get('amount')||''));
@@ -889,35 +1109,35 @@ export default function Billing({ user }: { user: UserWithPlan }) {
             setBusy(true);setError('');setMessage('');
             void request(path,body).then(async()=>{requests.current.delete(key);await load();form.reset();setManagingSub(null);setMessage('Recebimento e renovação registrados.');}).catch(err=>setError((err as Error).message)).finally(()=>setBusy(false));
           }}>
-            <h3 className="font-bold">Registrar pagamento e renovar período</h3>
+            <h3 className="lb-cfg-section-title">Registrar pagamento e renovar período</h3>
             <div className="grid sm:grid-cols-2 gap-3">
-              <label className="block">Valor combinado (R$)<input required name="amount" type="text" inputMode="decimal" placeholder="Ex.: 350,00" defaultValue={activeManagingPending?formatInputMoney(activeManagingPending.amount_cents):activeManagingSub.price_cents>0?formatInputMoney(activeManagingSub.price_cents):''} className="billing-field w-full"/></label>
-              <label className="block">Forma<select name="method" className="billing-field w-full"><option value="pix">Pix</option><option value="cash">Dinheiro</option><option value="transfer">Transferência</option><option value="payment_link">Link de pagamento</option><option value="courtesy">Cortesia (R$ 0)</option><option value="trial">Teste (R$ 0)</option></select></label>
+              <label className="lb-cfg-label">Valor combinado (R$)<input required name="amount" type="text" inputMode="decimal" placeholder="Ex.: 350,00" defaultValue={activeManagingPending?formatInputMoney(activeManagingPending.amount_cents):activeManagingSub.price_cents>0?formatInputMoney(activeManagingSub.price_cents):''} className="lb-cfg-field"/></label>
+              <label className="lb-cfg-label">Forma<select name="method" className="lb-cfg-field"><option value="pix">Pix</option><option value="cash">Dinheiro</option><option value="transfer">Transferência</option><option value="payment_link">Link de pagamento</option><option value="courtesy">Cortesia (R$ 0)</option><option value="trial">Teste (R$ 0)</option></select></label>
             </div>
             <div className="grid sm:grid-cols-2 gap-3">
-              <label className="block">Data do recebimento<BrazilianDateInput required name="paidOn" defaultValue={today()} max={today()} className="billing-field w-full"/></label>
-              <label className="block">Referência ou motivo<input required name="reason" maxLength={500} className="billing-field w-full"/></label>
+              <div className="lb-cfg-label">Data do recebimento<BrazilianDateInput required name="paidOn" defaultValue={today()} max={today()} className="lb-cfg-field"/></div>
+              <label className="lb-cfg-label">Referência ou motivo<input required name="reason" maxLength={500} className="lb-cfg-field"/></label>
             </div>
-            <button disabled={busy} className="billing-primary">Registrar e renovar</button>
+            <button disabled={busy} className="lb-cfg-btn is-primary">Registrar e renovar</button>
           </form>
 
-          <form className="space-y-3 border-t border-slate-600 pt-4" onSubmit={e=>submit(e,`subscriptions/${activeManagingSub.id}/plan`,f=>({planId:f.get('planId'),reason:f.get('reason')}),'Pacote da assinatura atualizado.')}>
-            <h3 className="font-bold">Trocar pacote</h3>
-            <select required name="planId" className="billing-field w-full"><option value="">Selecione o novo plano</option>{data.plans.filter(p=>!p.archived).map(p=><option key={p.id} value={p.id}>{p.name} — {p.audience==='coach'?'Treinador':'Aluno'} · {p.price_cents>0?money(p.price_cents):'Sem valor fixo'}</option>)}</select>
-            <input required name="reason" maxLength={500} placeholder="Motivo da troca" className="billing-field w-full"/>
-            <p className="text-sm opacity-80">A troca mantém o vencimento atual. O plano deve corresponder ao perfil da conta e comportar seus atletas.</p>
-            <button disabled={busy} className="billing-primary">Alterar pacote</button>
+          <form className="space-y-3 lb-cfg-divider pt-4" onSubmit={e=>submit(e,`subscriptions/${activeManagingSub.id}/plan`,f=>({planId:f.get('planId'),reason:f.get('reason')}),'Pacote da assinatura atualizado.')}>
+            <h3 className="lb-cfg-section-title">Trocar pacote</h3>
+            <select required name="planId" className="lb-cfg-field"><option value="">Selecione o novo plano</option>{data.plans.filter(p=>!p.archived).map(p=><option key={p.id} value={p.id}>{p.name} — {p.audience==='coach'?'Treinador':'Aluno'} · {p.price_cents>0?money(p.price_cents):'Sem valor fixo'}</option>)}</select>
+            <input required name="reason" maxLength={500} placeholder="Motivo da troca" className="lb-cfg-field"/>
+            <p className="lb-cfg-hint">A troca mantém o vencimento atual. O plano deve corresponder ao perfil da conta e comportar seus atletas.</p>
+            <button disabled={busy} className="lb-cfg-btn is-primary">Alterar pacote</button>
           </form>
 
-          <form className="space-y-3 border-t border-slate-600 pt-4" onSubmit={e=>submit(e,`subscriptions/${activeManagingSub.id}/action`,f=>({action:f.get('action'),reason:f.get('reason')}),'Status da assinatura atualizado.')}>
-            <h3 className="font-bold">Situação da assinatura</h3>
+          <form className="space-y-3 lb-cfg-divider pt-4" onSubmit={e=>submit(e,`subscriptions/${activeManagingSub.id}/action`,f=>({action:f.get('action'),reason:f.get('reason')}),'Status da assinatura atualizado.')}>
+            <h3 className="lb-cfg-section-title">Situação da assinatura</h3>
             <div className="grid sm:grid-cols-2 gap-3">
-              <select name="action" className="billing-field w-full"><option value="suspend">Suspender</option><option value="resume">Reativar</option><option value="cancel-renewal">Cancelar renovação</option></select>
-              <input required name="reason" placeholder="Motivo" className="billing-field w-full"/>
+              <select name="action" className="lb-cfg-field"><option value="suspend">Suspender</option><option value="resume">Reativar</option><option value="cancel-renewal">Cancelar renovação</option></select>
+              <input required name="reason" placeholder="Motivo" className="lb-cfg-field"/>
             </div>
-            <div className="billing-actions justify-between">
-              <button disabled={busy} className="billing-secondary">Aplicar status</button>
-              <button type="button" disabled={busy} className="text-red-300 font-bold" onClick={()=>openCancelModal({type:'subscription',id:activeManagingSub.id,title:`Cancelar assinatura de ${activeManagingSub.username}`,subtitle:activeManagingSub.plan_name,description:'A assinatura será encerrada preservando todo o histórico financeiro.'})}>Cancelar assinatura</button>
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
+              <button disabled={busy} className="lb-cfg-btn is-sm is-secondary">Aplicar status</button>
+              <button type="button" disabled={busy} className="lb-cfg-btn is-sm is-danger" onClick={()=>openCancelModal({type:'subscription',id:activeManagingSub.id,title:`Cancelar assinatura de ${activeManagingSub.username}`,subtitle:activeManagingSub.plan_name,description:'A assinatura será encerrada preservando todo o histórico financeiro.'})}>Cancelar assinatura</button>
             </div>
           </form>
         </div>
@@ -937,14 +1157,14 @@ export default function Billing({ user }: { user: UserWithPlan }) {
             void manage(entity,cancelModal.id,'remove',{reason:note});
           }
         }}>
-          <p className="text-sm opacity-90">{cancelModal.description}</p>
-          <label className="block">Motivo do cancelamento<input required maxLength={500} value={cancelReason} onChange={e=>setCancelReason(e.target.value)} placeholder="Ex.: Lançamento duplicado / solicitação do atleta" className="billing-field w-full"/></label>
-          <div className="billing-actions">
-            <button disabled={busy} className="billing-primary">Confirmar cancelamento</button>
-            <button type="button" disabled={busy} className="billing-secondary" onClick={closeAllModals}>Voltar</button>
+          <p className="lb-cfg-card-desc">{cancelModal.description}</p>
+          <label className="lb-cfg-label">Motivo do cancelamento<input required maxLength={500} value={cancelReason} onChange={e=>setCancelReason(e.target.value)} placeholder="Ex.: Lançamento duplicado / solicitação do atleta" className="lb-cfg-field"/></label>
+          <div className="flex flex-wrap gap-2.5 pt-2">
+            <button disabled={busy} className="lb-cfg-btn is-danger is-mobile-grow">Confirmar cancelamento</button>
+            <button type="button" disabled={busy} className="lb-cfg-btn is-secondary" onClick={closeAllModals}>Voltar</button>
           </div>
         </form>
       </BillingModal>
     )}
-  </main>;
+  </div></main>;
 }
