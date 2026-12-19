@@ -2799,7 +2799,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
               if (e.target === e.currentTarget) setShowSlotsModal(false);
             }}
           >
-            <div className="lb-agenda-modal-card max-w-2xl">
+            <div className="lb-agenda-modal-card is-wide">
               <div className="lb-agenda-modal-head flex items-start justify-between gap-3">
                 <div>
                   <h3 className="text-lg font-black">Horários Fixos & Vínculos</h3>
@@ -2851,12 +2851,14 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
 
                   return (
                     <>
-                      <div className="space-y-2.5">
-                        <h4 className="text-xs font-bold uppercase tracking-wider opacity-75">
-                          Horários / Planos Ativos ({groupedStudents.length})
-                        </h4>
+                      <div className="space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="text-xs font-bold uppercase tracking-wider opacity-75">
+                            Horários / Planos Ativos ({groupedStudents.length})
+                          </h4>
+                        </div>
                         {groupedStudents.length === 0 ? (
-                          <p className="text-sm opacity-75 py-4 text-center">
+                          <p className="text-sm opacity-75 py-6 text-center">
                             Nenhum horário fixo ativo. Clique em “+ Novo Horário / Aula” para cadastrar.
                           </p>
                         ) : (
@@ -2885,37 +2887,47 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                             return (
                               <div
                                 key={g.groupKey}
-                                className="lb-agenda-slot-row flex-wrap"
+                                className={`lb-agenda-slot-row ${duplicateSlots.length > 0 ? 'is-duplicate' : ''}`}
                               >
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <p className="font-bold text-sm">{g.studentName}</p>
-                                    {duplicateSlots.length > 0 && (
-                                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40">
-                                        {duplicateSlots.length} duplicado(s)
-                                      </span>
+                                <div className="lb-agenda-slot-head">
+                                  <div className="min-w-0 flex-1">
+                                    <p className="lb-agenda-slot-title">{g.studentName}</p>
+                                    {primary.note && (
+                                      <p className="lb-agenda-slot-note">{primary.note}</p>
                                     )}
                                   </div>
-                                  <p className="text-xs font-semibold text-emerald-400 mt-0.5 tabular-nums">
-                                    {scheduleSummary}
-                                  </p>
-                                  <p className="text-xs opacity-75 mt-0.5">
-                                    <span className="tabular-nums font-bold">{formatMoney(primary.priceCents)}</span>/aula · {primary.durationMinutes}m
-                                    {primary.note ? ` · ${primary.note}` : ''}
-                                  </p>
-                                  <p className="text-[11px] font-semibold text-amber-400 mt-0.5 tabular-nums">
-                                    Período: {formatBrDate(primary.activeFrom)}
-                                    {endIso ? ` até ${formatBrDate(endIso)}` : ' em diante (Contínuo)'}
-                                  </p>
+                                  <div className="lb-agenda-slot-price-box">
+                                    <span className="lb-agenda-slot-price">{formatMoney(primary.priceCents)}</span>
+                                    <span className="lb-agenda-slot-unit">/aula · {primary.durationMinutes} min</span>
+                                  </div>
                                 </div>
+
+                                <div className="lb-agenda-slot-meta">
+                                  <span className="lb-agenda-slot-schedule">{scheduleSummary}</span>
+                                  <span className="opacity-35" aria-hidden="true">·</span>
+                                  <span className="lb-agenda-slot-period">
+                                    {endIso
+                                      ? `${formatBrDate(primary.activeFrom)} até ${formatBrDate(endIso)}`
+                                      : `Desde ${formatBrDate(primary.activeFrom)} (Contínuo)`}
+                                  </span>
+                                  {duplicateSlots.length > 0 && (
+                                    <>
+                                      <span className="opacity-35" aria-hidden="true">·</span>
+                                      <span className="lb-agenda-slot-dup-msg">
+                                        {duplicateSlots.length} horário(s) duplicado(s)
+                                      </span>
+                                    </>
+                                  )}
+                                </div>
+
                                 {!readOnly && (
-                                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                  <div className="lb-agenda-slot-actions">
                                     {duplicateSlots.length > 0 && (
                                       <button
                                         type="button"
                                         disabled={busyKey === `delete-slot-${duplicateSlots[0].id}`}
                                         onClick={() => handleDeleteSlotsGroup(duplicateSlots, g.studentName)}
-                                        className="text-xs font-bold text-rose-400 hover:text-rose-300 px-3 py-1.5 rounded-lg border border-rose-500/35 hover:bg-rose-500/10 flex items-center gap-1.5"
+                                        className="lb-agenda-slot-btn is-danger"
                                       >
                                         <Trash2 className="w-3.5 h-3.5" />
                                         Limpar duplicados
@@ -2931,7 +2943,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                                           seedSlots: g.slots,
                                         })
                                       }
-                                      className="text-xs font-bold text-emerald-400 hover:text-emerald-300 px-3 py-1.5 rounded-lg border border-emerald-500/35 hover:bg-emerald-500/10 flex items-center gap-1.5"
+                                      className="lb-agenda-slot-btn is-primary"
                                     >
                                       <Edit3 className="w-3.5 h-3.5" />
                                       Editar dias/datas
@@ -2948,7 +2960,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                                           existingSlot: primary,
                                         })
                                       }
-                                      className="text-xs font-bold text-amber-400 hover:text-amber-300 px-3 py-1.5 rounded-lg border border-amber-500/35 hover:bg-amber-500/10 flex items-center gap-1.5"
+                                      className="lb-agenda-slot-btn is-warn"
                                     >
                                       <Pause className="w-3.5 h-3.5" />
                                       Pausar / Desvincular
@@ -2957,7 +2969,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                                       type="button"
                                       disabled={busyKey === `delete-slot-${g.slots[0].id}`}
                                       onClick={() => handleDeleteSlotsGroup(g.slots, g.studentName)}
-                                      className="text-xs font-bold text-rose-400 hover:text-rose-300 px-2.5 py-1.5 rounded-lg border border-rose-500/35 hover:bg-rose-500/10 flex items-center gap-1"
+                                      className="lb-agenda-slot-btn is-danger is-trailing is-danger-compact"
                                       title="Remover este horário / plano"
                                     >
                                       <Trash2 className="w-3.5 h-3.5" />
@@ -2972,7 +2984,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                       </div>
 
                       {pausedOrUnlinked.length > 0 && (
-                        <div className="space-y-2.5 pt-3 border-t lb-agenda-divider">
+                        <div className="space-y-3 pt-4 border-t lb-agenda-divider">
                           <h4 className="text-xs font-bold uppercase tracking-wider opacity-75">
                             Encerrados / Pausados / Desvinculados ({pausedOrUnlinked.length})
                           </h4>
@@ -2980,31 +2992,39 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                             const isTempPaused = Boolean(!s.archivedOn && s.pausedFrom && s.pausedUntil);
                             const endedDate = s.endsOn || (s.archivedOn ? addDaysIso(s.archivedOn, -1) : null);
                             return (
-                              <div key={s.id} className="lb-agenda-slot-row flex-wrap opacity-90">
-                                <div className="min-w-0 flex-1">
-                                  <p className="font-bold text-sm">
-                                    {s.studentName}{' '}
-                                    <span className="opacity-70 font-normal">
-                                      · {WEEKDAY_NAME_BY_NUM[s.weekday]} às {s.startTime}
-                                    </span>
-                                  </p>
-                                  <p className="text-xs mt-0.5">
-                                    {isTempPaused ? (
-                                      <span className="text-amber-400 font-bold">
-                                        Pausa temporária: {formatBrDate(s.pausedFrom!)} até {formatBrDate(s.pausedUntil!)}
-                                        {s.pauseReason ? ` (${s.pauseReason})` : ''}
-                                      </span>
-                                    ) : (
-                                      <span className="text-rose-400 font-bold">
-                                        {s.pauseReason
-                                          ? `Desvinculado (desde ${formatBrDate(s.archivedOn!)}) · ${s.pauseReason}`
-                                          : `Período encerrado: ${formatBrDate(s.activeFrom)} até ${formatBrDate(endedDate || s.archivedOn!)}`}
-                                      </span>
-                                    )}
-                                  </p>
+                              <div key={s.id} className="lb-agenda-slot-row is-muted">
+                                <div className="lb-agenda-slot-head">
+                                  <div className="min-w-0 flex-1">
+                                    <p className="lb-agenda-slot-title">{s.studentName}</p>
+                                    <p className="lb-agenda-slot-note tabular-nums">
+                                      {WEEKDAY_NAME_BY_NUM[s.weekday]} às {s.startTime} · {s.durationMinutes} min
+                                    </p>
+                                  </div>
+                                  <div className="lb-agenda-slot-price-box">
+                                    <span className="lb-agenda-slot-price">{formatMoney(s.priceCents)}</span>
+                                    <span className="lb-agenda-slot-unit">/aula</span>
+                                  </div>
                                 </div>
+
+                                <p className={`lb-agenda-slot-status-text tabular-nums ${isTempPaused ? 'is-paused' : 'is-ended'}`}>
+                                  {isTempPaused ? (
+                                    <>
+                                      Pausa temporária: {formatBrDate(s.pausedFrom!)} até {formatBrDate(s.pausedUntil!)}
+                                      {s.pauseReason ? ` · ${s.pauseReason}` : ''}
+                                    </>
+                                  ) : s.pauseReason ? (
+                                    <>
+                                      Desvinculado desde {formatBrDate(s.archivedOn!)} · {s.pauseReason}
+                                    </>
+                                  ) : (
+                                    <>
+                                      Período encerrado: {formatBrDate(s.activeFrom)} até {formatBrDate(endedDate || s.archivedOn!)}
+                                    </>
+                                  )}
+                                </p>
+
                                 {!readOnly && (
-                                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                  <div className="lb-agenda-slot-actions">
                                     <button
                                       type="button"
                                       onClick={() =>
@@ -3015,7 +3035,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                                           seedSlots: [s],
                                         })
                                       }
-                                      className="text-xs font-bold text-emerald-400 hover:text-emerald-300 px-3 py-1.5 rounded-lg border border-emerald-500/35 hover:bg-emerald-500/10 flex items-center gap-1.5"
+                                      className="lb-agenda-slot-btn is-primary"
                                     >
                                       <Edit3 className="w-3.5 h-3.5" />
                                       Editar datas
@@ -3024,7 +3044,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                                       type="button"
                                       disabled={busyKey === `reactivate-${s.id}`}
                                       onClick={() => handleReactivateSlot(s)}
-                                      className="text-xs font-bold text-emerald-400 hover:text-emerald-300 px-3 py-1.5 rounded-lg border border-emerald-500/35 hover:bg-emerald-500/10 flex items-center gap-1.5"
+                                      className="lb-agenda-slot-btn is-primary"
                                     >
                                       <Play className="w-3.5 h-3.5" />
                                       {busyKey === `reactivate-${s.id}` ? 'Reativando…' : 'Reativar'}
@@ -3033,7 +3053,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                                       type="button"
                                       disabled={busyKey === `delete-slot-${s.id}`}
                                       onClick={() => handleDeleteSlotsGroup([s], s.studentName)}
-                                      className="text-xs font-bold text-rose-400 hover:text-rose-300 px-2.5 py-1.5 rounded-lg border border-rose-500/35 hover:bg-rose-500/10 flex items-center gap-1"
+                                      className="lb-agenda-slot-btn is-danger is-trailing is-danger-compact"
                                     >
                                       <Trash2 className="w-3.5 h-3.5" />
                                       Excluir
