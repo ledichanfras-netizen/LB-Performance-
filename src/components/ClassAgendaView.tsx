@@ -9,12 +9,15 @@ import {
   ChevronRight,
   Clock,
   DollarSign,
+  Download,
   Edit3,
+  FileImage,
   Pause,
   Play,
   Plus,
   Repeat,
   Search,
+  Share2,
   Trash2,
   UserMinus,
   Users,
@@ -27,6 +30,14 @@ import toast from 'react-hot-toast';
 import BrazilianDateInput from './BrazilianDateInput';
 import type { Athlete, UserWithPlan } from '../types';
 import { parseMoneyToCents } from '../utils/billingPeriod';
+import {
+  renderClosingStatementJpeg,
+  shareJpegIfSupported,
+  triggerJpegDownload,
+  type ClosingStatementExportData,
+  type ExportNotDoneRow,
+  type RenderedClosingJpeg,
+} from '../utils/agendaClosingExport';
 
 type AgendaColor = 'emerald' | 'blue' | 'amber' | 'violet' | 'rose' | 'cyan';
 type SessionStatus = 'scheduled' | 'completed' | 'missed' | 'cancelled';
@@ -95,6 +106,7 @@ interface ClosingReceipt {
   paidOn: string;
   note: string;
   sessionDates?: string[];
+  sessions?: OpenSessionItem[];
 }
 
 interface OpenSessionItem {
@@ -127,6 +139,14 @@ interface StudentMonthlySummary {
     startTime: string;
     absenceActor: '' | 'student' | 'coach';
     absenceReason: string;
+  }>;
+  cancelledItems?: Array<{
+    id: string | null;
+    sessionDate: string;
+    startTime: string;
+    absenceActor: '' | 'student' | 'coach';
+    absenceReason: string;
+    note: string;
   }>;
   closings: ClosingReceipt[];
 }
@@ -409,6 +429,12 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
   const [appendAmount, setAppendAmount] = useState('');
   const [appendAmountManual, setAppendAmountManual] = useState(false);
   const [appendNote, setAppendNote] = useState('');
+
+  // JPEG Closing Export Preview Modal
+  const [jpegPreview, setJpegPreview] = useState<
+    (RenderedClosingJpeg & { studentName: string; monthLabel: string }) | null
+  >(null);
+  const [exportingKey, setExportingKey] = useState<string | null>(null);
 
   const apiFetch = useCallback(
     async (path: string, options?: RequestInit) => {
@@ -1227,6 +1253,143 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
     } finally {
       setBusyKey(null);
     }
+  };
+
+  const buildNotDoneRows = (st: StudentMonthlySummary): ExportNotDoneRow[] => {
+    const missed: ExportNotDoneRow[] = (st.missedItems || []).map((m) => ({
+      sessionDate: m.sessionDate,
+      startTime: m.startTime,
+      kind: 'missed',
+      absenceActor: m.absenceActor || '',
+      reason: m.absenceReason || '',
+    }));
+    const cancelled: ExportNotDoneRow[] = (st.cancelledItems || []).map((c) => ({
+      sessionDate: c.sessionDate,
+      startTime: c.startTime,
+      kind: 'cancelled',
+      absenceActor: c.absenceActor || '',
+      reason: c.absenceReason || c.note || '',
+    }));
+    return [...missed, ...cancelled];
+  };
+
+  const openJpegExport = async (data: ClosingStatementExportData, key: string) => {
+    setExportingKey(key);
+    try {
+      const rendered = await renderClosingStatementJpeg({
+        ...data,
+        coachName: data.coachName || user.supervisedName || undefined,
+        generatedOnIso: today,
+      });
+      setJpegPreview({
+        ...rendered,
+        studentName: data.studentName,
+        monthLabel: data.monthLabel,
+      });
+    } catch (err: any) {
+      toast.error(err?.message || 'Não foi possível gerar a imagem JPEG.');
+    } finally {
+      setExportingKey(null);
+    }
+  };
+
+  const handleExportStudentCard = (st: StudentMonthlySummary) => {
+    const allOpen = getAllStudentOpenSessions(st);
+    const hasOpen = allOpen.length > 0;
+    const latestClosing = !hasOpen && st.closings.length > 0 ? st.closings[0] : null;
+
+    if (latestClosing) {
+      handleExportClosingReceipt(st, latestClosing);
+      return;
+    }
+
+    const doneSessions = allOpen.map((s) => ({
+      sessionDate: s.sessionDate,
+      startTime: s.startTime,
+      durationMinutes: s.durationMinutes,
+      priceCents: s.priceCents,
+      note: s.note,
+    }));
+    const totalCents = doneSessions.reduce((acc, s) => acc + s.priceCents, 0);
+
+    openJpegExport(
+      {
+        studentName: st.studentName,
+        monthLabel: formatMonthTitle(selectedMonth),
+        statusLabel: 'Demonstrativo para fechamento',
+        doneSessions,
+        notDoneSessions: buildNotDoneRows(st),
+        totalAmountCents: totalCents,
+        subtotalSessionsCents: totalCents,
+      },
+      `card-${st.studentKey}`
+    );
+  };
+
+  const handleExportClosingReceipt = (st: StudentMonthlySummary, c: ClosingReceipt) => {
+    const exactSessions = c.sessions && c.sessions.length > 0
+      ? c.sessions.map((s) => ({
+          sessionDate: s.sessionDate,
+          startTime: s.startTime,
+          durationMinutes: s.durationMinutes,
+          priceCents: s.priceCents,
+          note: s.note,
+        }))
+      : (c.sessionDates || []).map((d) => ({
+          sessionDate: d,
+          startTime: '—',
+          priceCents: c.sessionsCount > 0 ? Math.round(c.amountCents / c.sessionsCount) : 0,
+          note: '',
+        }));
+    const subtotalCents = exactSessions.reduce((acc, s) => acc + s.priceCents, 0);
+
+    openJpegExport(
+      {
+        studentName: st.studentName,
+        monthLabel: formatMonthTitle(c.month || selectedMonth),
+        statusLabel: 'Fechamento confirmado',
+        doneSessions: exactSessions,
+        notDoneSessions: buildNotDoneRows(st),
+        totalAmountCents: c.amountCents,
+        subtotalSessionsCents: subtotalCents,
+        methodLabel: METHOD_LABELS[c.method] || c.method,
+        paidOnIso: c.paidOn,
+        note: c.note,
+      },
+      `receipt-${c.id}`
+    );
+  };
+
+  const handleExportFromClosingModal = () => {
+    if (!closingTarget) return;
+    const allOpen = getAllStudentOpenSessions(closingTarget);
+    const selectedSet = new Set(closingSelectedIds);
+    const chosen = allOpen.filter((s) => selectedSet.has(s.id));
+    const subtotalCents = chosen.reduce((acc, s) => acc + s.priceCents, 0);
+    const enteredCents = parseMoneyToCents(closingAmount);
+    const totalCents = enteredCents !== null ? enteredCents : subtotalCents;
+
+    openJpegExport(
+      {
+        studentName: closingTarget.studentName,
+        monthLabel: formatMonthTitle(selectedMonth),
+        statusLabel: 'Demonstrativo para fechamento',
+        doneSessions: chosen.map((s) => ({
+          sessionDate: s.sessionDate,
+          startTime: s.startTime,
+          durationMinutes: s.durationMinutes,
+          priceCents: s.priceCents,
+          note: s.note,
+        })),
+        notDoneSessions: buildNotDoneRows(closingTarget),
+        totalAmountCents: totalCents,
+        subtotalSessionsCents: subtotalCents,
+        methodLabel: METHOD_LABELS[closingMethod] || closingMethod,
+        paidOnIso: closingPaidOn,
+        note: closingNote,
+      },
+      `modal-${closingTarget.studentKey}`
+    );
   };
 
   const openAppendModal = (student: StudentMonthlySummary, closing: ClosingReceipt) => {
@@ -2068,9 +2231,18 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                                     </span>
                                   )}
                                 </div>
-                                {!readOnly && (
                                   <div className="flex items-center gap-2 shrink-0">
-                                    {totalSelectableCount > 0 && (
+                                    <button
+                                      type="button"
+                                      disabled={exportingKey === `receipt-${c.id}`}
+                                      onClick={() => handleExportClosingReceipt(st, c)}
+                                      className="text-[11px] font-bold text-emerald-400 hover:underline flex items-center gap-1"
+                                      title="Exportar recibo e faltas em JPEG"
+                                    >
+                                      <FileImage className="w-3 h-3" />
+                                      {exportingKey === `receipt-${c.id}` ? 'Gerando…' : 'JPEG'}
+                                    </button>
+                                    {!readOnly && totalSelectableCount > 0 && (
                                       <button
                                         type="button"
                                         onClick={() => openAppendModal(st, c)}
@@ -2081,40 +2253,56 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                                         Incluir aulas
                                       </button>
                                     )}
-                                    <button
-                                      type="button"
-                                      disabled={busyKey === `void-${c.id}`}
-                                      onClick={() => handleVoidClosing(c.id)}
-                                      className="text-[11px] font-bold opacity-75 hover:opacity-100 flex items-center gap-1"
-                                      title="Reabrir fechamento"
-                                    >
-                                      <RotateCcw className="w-3 h-3" />
-                                      Reabrir
-                                    </button>
+                                    {!readOnly && (
+                                      <button
+                                        type="button"
+                                        disabled={busyKey === `void-${c.id}`}
+                                        onClick={() => handleVoidClosing(c.id)}
+                                        className="text-[11px] font-bold opacity-75 hover:opacity-100 flex items-center gap-1"
+                                        title="Reabrir fechamento"
+                                      >
+                                        <RotateCcw className="w-3 h-3" />
+                                        Reabrir
+                                      </button>
+                                    )}
                                   </div>
-                                )}
                               </div>
                             );
                           })}
                         </div>
                       )}
 
-                      {!readOnly && totalSelectableCount > 0 && (
+                      <div className="flex flex-col gap-2 mt-2">
+                        {!readOnly && totalSelectableCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => openClosingModal(st)}
+                            className="lb-agenda-primary-btn w-full justify-center"
+                          >
+                            <DollarSign className="w-4 h-4" />
+                            <span>
+                              {st.openSessionIds.length > 0 && otherOpenCount > 0
+                                ? `Fechar Recebimento (${st.openSessionIds.length} + ${otherOpenCount} de outro mês)`
+                                : st.openSessionIds.length > 0
+                                  ? `Fechar e Registrar Recebimento (${st.openSessionIds.length} aula${st.openSessionIds.length > 1 ? 's' : ''})`
+                                  : `Fechar Aulas de Outro Mês (${otherOpenCount})`}
+                            </span>
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => openClosingModal(st)}
-                          className="lb-agenda-primary-btn w-full justify-center mt-2"
+                          disabled={exportingKey === `card-${st.studentKey}`}
+                          onClick={() => handleExportStudentCard(st)}
+                          className="lb-agenda-nav-btn w-full justify-center text-xs font-bold flex items-center gap-1.5"
                         >
-                          <DollarSign className="w-4 h-4" />
+                          <FileImage className="w-4 h-4" />
                           <span>
-                            {st.openSessionIds.length > 0 && otherOpenCount > 0
-                              ? `Fechar Recebimento (${st.openSessionIds.length} + ${otherOpenCount} de outro mês)`
-                              : st.openSessionIds.length > 0
-                                ? `Fechar e Registrar Recebimento (${st.openSessionIds.length} aula${st.openSessionIds.length > 1 ? 's' : ''})`
-                                : `Fechar Aulas de Outro Mês (${otherOpenCount})`}
+                            {exportingKey === `card-${st.studentKey}`
+                              ? 'Gerando imagem…'
+                              : 'Exportar JPEG para o Aluno'}
                           </span>
                         </button>
-                      )}
+                      </div>
                     </div>
                   );
                 })}
@@ -3865,7 +4053,18 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                     </label>
                   </div>
 
-                  <div className="lb-agenda-modal-footer">
+                  <div className="lb-agenda-modal-footer flex-wrap">
+                    <button
+                      type="button"
+                      disabled={exportingKey === `modal-${closingTarget.studentKey}`}
+                      onClick={handleExportFromClosingModal}
+                      className="lb-agenda-nav-btn font-bold flex items-center gap-1.5 mr-auto"
+                    >
+                      <FileImage className="w-4 h-4" />
+                      {exportingKey === `modal-${closingTarget.studentKey}`
+                        ? 'Gerando…'
+                        : 'Exportar JPEG'}
+                    </button>
                     <button
                       type="button"
                       onClick={() => setClosingTarget(null)}
@@ -4192,6 +4391,87 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                   </button>
                 </div>
               </form>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* MODAL: PRÉVIA & DOWNLOAD DO FECHAMENTO EM JPEG */}
+      {jpegPreview &&
+        createPortal(
+          <div
+            className="lb-agenda-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Exportar fechamento em JPEG"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setJpegPreview(null);
+            }}
+          >
+            <div className="lb-agenda-modal-card is-wide">
+              <div className="lb-agenda-modal-head flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-lg font-black">Fechamento em JPEG · {jpegPreview.studentName}</h3>
+                  <p className="text-xs opacity-75">
+                    {jpegPreview.monthLabel} · Pronto para baixar ou compartilhar com o aluno no WhatsApp.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Fechar prévia"
+                  onClick={() => setJpegPreview(null)}
+                  className="lb-agenda-icon-btn"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="lb-agenda-modal-body flex flex-col items-center">
+                <img
+                  src={jpegPreview.dataUrl}
+                  alt={`Resumo de fechamento de ${jpegPreview.studentName} em ${jpegPreview.monthLabel}`}
+                  className="w-full max-w-[640px] h-auto rounded-2xl border lb-agenda-divider shadow-sm"
+                />
+              </div>
+
+              <div className="lb-agenda-modal-footer flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setJpegPreview(null)}
+                  className="lb-agenda-nav-btn font-bold mr-auto"
+                >
+                  Fechar
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const result = await shareJpegIfSupported(
+                      jpegPreview.blob,
+                      jpegPreview.filename,
+                      `Fechamento ${jpegPreview.studentName} · ${jpegPreview.monthLabel}`
+                    );
+                    if (result === 'unsupported') {
+                      triggerJpegDownload(jpegPreview.blob, jpegPreview.filename);
+                      toast.success('JPEG baixado! Anexe a imagem na conversa do aluno.');
+                    }
+                  }}
+                  className="lb-agenda-nav-btn font-bold flex items-center gap-1.5"
+                >
+                  <Share2 className="w-4 h-4" />
+                  Compartilhar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerJpegDownload(jpegPreview.blob, jpegPreview.filename);
+                    toast.success('Imagem JPEG salva com sucesso!');
+                  }}
+                  className="lb-agenda-primary-btn"
+                >
+                  <Download className="w-4 h-4" />
+                  Baixar JPEG
+                </button>
+              </div>
             </div>
           </div>,
           document.body

@@ -1575,9 +1575,20 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
 
       const closingIds = closingsRes.rows.map((c: any) => c.id);
       const closedDatesMap = new Map<string, string[]>();
+      const closedSessionsMap = new Map<
+        string,
+        Array<{
+          id: string;
+          sessionDate: string;
+          startTime: string;
+          durationMinutes: number;
+          priceCents: number;
+          note: string;
+        }>
+      >();
       if (closingIds.length > 0) {
         const closedSessionsRes = await pool.query(
-          `SELECT closing_id, session_date
+          `SELECT id, closing_id, session_date, start_time, duration_minutes, price_cents, note
            FROM lb_agenda.sessions
            WHERE organization_id = $1 AND closing_id = ANY($2::uuid[])
            ORDER BY session_date ASC, start_time ASC`,
@@ -1592,6 +1603,17 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
           const arr = closedDatesMap.get(cid) || [];
           arr.push(iso);
           closedDatesMap.set(cid, arr);
+
+          const sessArr = closedSessionsMap.get(cid) || [];
+          sessArr.push({
+            id: r.id,
+            sessionDate: iso,
+            startTime: r.start_time,
+            durationMinutes: Number(r.duration_minutes || 60),
+            priceCents: Number(r.price_cents || 0),
+            note: r.note || '',
+          });
+          closedSessionsMap.set(cid, sessArr);
         }
       }
 
@@ -1614,6 +1636,7 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
           paidOn: typeof c.paid_on === 'string' ? c.paid_on.slice(0, 10) : new Date(c.paid_on).toISOString().slice(0, 10),
           note: c.note || '',
           sessionDates: closedDatesMap.get(c.id) || [],
+          sessions: closedSessionsMap.get(c.id) || [],
         });
         closingMap.set(c.student_key, list);
       }
@@ -1651,6 +1674,14 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
             absenceActor: '' | 'student' | 'coach';
             absenceReason: string;
           }>;
+          cancelledItems: Array<{
+            id: string | null;
+            sessionDate: string;
+            startTime: string;
+            absenceActor: '' | 'student' | 'coach';
+            absenceReason: string;
+            note: string;
+          }>;
           closings: any[];
         }
       >();
@@ -1676,6 +1707,7 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
             otherMonthsOpenSessions: [],
             otherMonthsOpenCents: 0,
             missedItems: [],
+            cancelledItems: [],
             closings: closingsForStudent,
           };
           studentsMap.set(sk, row);
@@ -1710,6 +1742,15 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
             startTime: ev.startTime,
             absenceActor: ev.absenceActor || '',
             absenceReason: ev.absenceReason || '',
+          });
+        } else if (ev.status === 'cancelled') {
+          row.cancelledItems.push({
+            id: ev.id,
+            sessionDate: ev.sessionDate,
+            startTime: ev.startTime,
+            absenceActor: ev.absenceActor || '',
+            absenceReason: ev.absenceReason || '',
+            note: ev.note || '',
           });
         } else if (ev.status === 'scheduled') {
           if (ev.sessionDate <= today) {
@@ -1759,6 +1800,7 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
             otherMonthsOpenSessions: [],
             otherMonthsOpenCents: 0,
             missedItems: [],
+            cancelledItems: [],
             closings: list,
           });
         }
