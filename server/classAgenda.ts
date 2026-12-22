@@ -180,6 +180,15 @@ function rangesOverlap(startA: string, endExclA: string | null, startB: string, 
   return (endExclA === null || startB < endExclA) && (endExclB === null || startA < endExclB);
 }
 
+function normalizeStudentNameForMatch(name: unknown): string {
+  return String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLocaleLowerCase('pt-BR');
+}
+
 function sameStudentIdentity(
   athleteIdA: string | null | undefined,
   nameA: string,
@@ -188,9 +197,9 @@ function sameStudentIdentity(
 ): boolean {
   const aId = athleteIdA ? String(athleteIdA).trim() : '';
   const bId = athleteIdB ? String(athleteIdB).trim() : '';
-  if (aId && bId) return aId === bId;
-  const normA = String(nameA || '').trim().toLocaleLowerCase('pt-BR');
-  const normB = String(nameB || '').trim().toLocaleLowerCase('pt-BR');
+  if (aId && bId && aId === bId) return true;
+  const normA = normalizeStudentNameForMatch(nameA);
+  const normB = normalizeStudentNameForMatch(nameB);
   return Boolean(normA && normB && normA === normB);
 }
 
@@ -568,9 +577,8 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
         `SELECT * FROM lb_agenda.slots
          WHERE organization_id = $1
            AND weekday = ANY($2::smallint[])
-           AND (($3::text IS NOT NULL AND athlete_id = $3) OR lower(trim(student_name)) = lower($4))
          FOR UPDATE`,
-        [scope.organizationId, cleanWeekdays, cleanAthleteId, cleanName]
+        [scope.organizationId, cleanWeekdays]
       );
 
       for (const wd of cleanWeekdays) {
@@ -803,9 +811,8 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
       // Check for overlaps with any other slots of the same student outside the matched set (e.g. separate bounded periods)
       const allStudentSlotsRes = await client.query(
         `SELECT * FROM lb_agenda.slots
-         WHERE organization_id = $1
-           AND (($2::text IS NOT NULL AND athlete_id = $2) OR lower(trim(student_name)) = lower($3))`,
-        [scope.organizationId, cleanAthleteId, cleanName]
+         WHERE organization_id = $1`,
+        [scope.organizationId]
       );
       const managedIds = new Set(existingRows.map((r: any) => r.id));
       const externalSlots = allStudentSlotsRes.rows.filter((r: any) => !managedIds.has(r.id)).map(normalizeSlotRow);
@@ -1111,7 +1118,7 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
       if (mode === 'temporary') {
         updatedRes = await client.query(
           `UPDATE lb_agenda.slots
-           SET paused_from = $3::date, paused_until = $4::date, pause_reason = $5, archived_on = NULL
+           SET paused_from = $3::date, paused_until = $4::date, pause_reason = $5
            WHERE organization_id = $1 AND id = ANY($2::uuid[])
            RETURNING *`,
           [scope.organizationId, slotIds, pausedFrom, pausedUntil, cleanReason || 'Pausa temporária']

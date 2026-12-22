@@ -1000,6 +1000,117 @@ test('agenda blocks duplicate classes, enforces start/end bounds across months, 
   }
 });
 
+test('bounded November plan does not spill into December, pause preserves end date, and mismatched identity duplicates are blocked and deduplicated', async () => {
+  const fx = await createAgendaFixture();
+  try {
+    await fx.db.query(
+      `INSERT INTO public.athletes(id, name, modality)
+       VALUES ('ath-andreia-1', 'Andreia Garcia', 'Personal'), ('ath-andreia-2', 'Andréia  Garcia', 'Personal')`
+    );
+    await fx.db.query(
+      `INSERT INTO lb_accounts.athlete_scopes(athlete_id, organization_id)
+       VALUES ('ath-andreia-1', $1), ('ath-andreia-2', $1)`,
+      [fx.orgA]
+    );
+
+    // 1. Existing continuous December plan for Andreia Garcia (Mon/Wed/Fri 11:30 from 2026-12-01)
+    const decPlan = await fx.reqJson('/slots', 'POST', {
+      athleteId: 'ath-andreia-1',
+      studentName: 'Andreia Garcia',
+      weekdays: [1, 3, 5],
+      startTime: '11:30',
+      durationMinutes: 60,
+      priceCents: 9000,
+      activeFrom: '2026-12-01',
+    });
+    assert.equal(decPlan.status, 201);
+    assert.equal(decPlan.json.slots.length, 3);
+
+    // 2. Bounded November plan (02/11/2026 to 30/11/2026) -> 201 and does not spill into December
+    const novPlan = await fx.reqJson('/slots', 'POST', {
+      athleteId: 'ath-andreia-1',
+      studentName: 'Andreia Garcia',
+      weekdays: [1, 3, 5],
+      startTime: '11:30',
+      durationMinutes: 60,
+      priceCents: 9000,
+      activeFrom: '2026-11-02',
+      endsOn: '2026-11-30',
+    });
+    assert.equal(novPlan.status, 201);
+    assert.equal(novPlan.json.slots.length, 3);
+
+    const decAfterNov = await fx.reqJson('/range?start=2026-12-01&end=2026-12-31');
+    const decWed02 = decAfterNov.json.events.filter(
+      (e: any) => e.sessionDate === '2026-12-02' && e.startTime === '11:30'
+    );
+    assert.equal(decWed02.length, 1);
+
+    // 3. Attempting to create overlapping slot with different athleteId + accent/double-space name -> 409
+    const dupAccentOverlap = await fx.reqJson('/slots', 'POST', {
+      athleteId: 'ath-andreia-2',
+      studentName: 'Andréia  Garcia',
+      weekdays: [3],
+      startTime: '11:30',
+      durationMinutes: 60,
+      priceCents: 9000,
+      activeFrom: '2026-11-10',
+      endsOn: '2026-12-10',
+    });
+    assert.equal(dupAccentOverlap.status, 409);
+
+    // 4. Temporary pause on bounded November slot must preserve archived_on (2026-12-01 -> endsOn 2026-11-30)
+    const novWedSlot = novPlan.json.slots.find((s: any) => s.weekday === 3);
+    assert.ok(novWedSlot);
+    const pauseRes = await fx.reqJson('/unlink', 'POST', {
+      slotId: novWedSlot.id,
+      mode: 'temporary',
+      pausedFrom: '2026-11-18',
+      pausedUntil: '2026-11-22',
+    });
+    assert.equal(pauseRes.status, 200);
+
+    const novSlotRow = await fx.db.query(
+      `SELECT to_char(archived_on, 'YYYY-MM-DD') AS archived_on FROM lb_agenda.slots WHERE id = $1`,
+      [novWedSlot.id]
+    );
+    assert.equal((novSlotRow.rows[0] as any).archived_on, '2026-12-01');
+
+    const decAfterPause = await fx.reqJson('/range?start=2026-12-01&end=2026-12-07');
+    const decWed02AfterPause = decAfterPause.json.events.filter(
+      (e: any) => e.sessionDate === '2026-12-02' && e.startTime === '11:30'
+    );
+    assert.equal(decWed02AfterPause.length, 1);
+
+    // 5. Legacy duplicate slot inserted in DB with mismatched athlete_id + accented/double-space name
+    const decWedSlot = decPlan.json.slots.find((s: any) => s.weekday === 3);
+    assert.ok(decWedSlot);
+    const markMissed = await fx.reqJson('/mark', 'POST', {
+      slotId: decWedSlot.id,
+      sessionDate: '2026-12-02',
+      status: 'missed',
+      absenceActor: 'student',
+      reason: 'Desmarcou em cima da hora',
+    });
+    assert.equal(markMissed.status, 200);
+
+    await fx.db.query(
+      `INSERT INTO lb_agenda.slots(id, organization_id, athlete_id, student_name, weekday, start_time, duration_minutes, price_cents, color, note, active_from, archived_on, created_by)
+       VALUES('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', $1, 'ath-andreia-2', 'Andréia  Garcia', 3, '11:30', 60, 9000, 'emerald', '', '2026-12-01'::date, NULL, 'coach-a')`,
+      [fx.orgA]
+    );
+
+    const decDedup = await fx.reqJson('/range?start=2026-12-01&end=2026-12-07');
+    const dec02Events = decDedup.json.events.filter(
+      (e: any) => e.sessionDate === '2026-12-02' && e.startTime === '11:30'
+    );
+    assert.equal(dec02Events.length, 1);
+    assert.equal(dec02Events[0].status, 'missed');
+  } finally {
+    await fx.close();
+  }
+});
+
 
 
 

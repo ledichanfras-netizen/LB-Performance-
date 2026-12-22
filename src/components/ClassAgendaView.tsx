@@ -87,6 +87,47 @@ function normalizeSearchText(value: string): string {
     .trim();
 }
 
+function normalizeStudentKeyName(value: string): string {
+  return normalizeSearchText(value).replace(/\s+/g, ' ');
+}
+
+function countMatchingDatesInRange(startIso: string, endIso: string, weekdays: number[]): number {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startIso) || !/^\d{4}-\d{2}-\d{2}$/.test(endIso) || endIso < startIso) {
+    return 0;
+  }
+  const daySet = new Set(weekdays);
+  if (daySet.size === 0) return 0;
+  let count = 0;
+  const dt = new Date(`${startIso}T12:00:00Z`);
+  const endMs = Date.parse(`${endIso}T12:00:00Z`);
+  let guard = 0;
+  while (dt.getTime() <= endMs && guard < 1500) {
+    if (daySet.has(dt.getUTCDay())) count += 1;
+    dt.setUTCDate(dt.getUTCDate() + 1);
+    guard += 1;
+  }
+  return count;
+}
+
+function timeMinutes(hhmm: string): number {
+  const [hh, mm] = String(hhmm || '00:00').split(':').map(Number);
+  return (Number.isFinite(hh) ? hh : 0) * 60 + (Number.isFinite(mm) ? mm : 0);
+}
+
+function slotPeriodsOverlap(a: AgendaSlot, b: AgendaSlot): boolean {
+  const aEnd = a.archivedOn;
+  const bEnd = b.archivedOn;
+  return (aEnd === null || b.activeFrom < aEnd) && (bEnd === null || a.activeFrom < bEnd);
+}
+
+function slotTimesOverlap(a: AgendaSlot, b: AgendaSlot): boolean {
+  const a0 = timeMinutes(a.startTime);
+  const a1 = a0 + Math.max(15, a.durationMinutes || 60);
+  const b0 = timeMinutes(b.startTime);
+  const b1 = b0 + Math.max(15, b.durationMinutes || 60);
+  return a0 < b1 && b0 < a1;
+}
+
 interface AgendaStudentOption {
   athleteId: string | null;
   name: string;
@@ -588,10 +629,11 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
     setFormCustomName('');
     setStudentSearchQuery('');
     setShowStudentDropdown(false);
+    const isPastMonth = targetDate.slice(0, 7) < today.slice(0, 7);
     setFormWeekdays([wd]);
     setFormActiveFrom(targetDate);
-    setFormEndsOn('');
-    setFormPlanPreset('continuous');
+    setFormEndsOn(isPastMonth ? endOfMonthIso(targetDate) : '');
+    setFormPlanPreset(isPastMonth ? 'end_of_month' : 'continuous');
     setFormSingleDate(targetDate);
     setFormStartTime(prefillTime || '08:00');
     setFormDuration('60');
@@ -770,6 +812,11 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
         }
         if (!/^\d{4}-\d{2}-\d{2}$/.test(formActiveFrom)) {
           toast.error('Informe a data de início do treino.');
+          setBusyKey(null);
+          return;
+        }
+        if (formPlanPreset !== 'continuous' && !formEndsOn) {
+          toast.error('Informe a data de término ou clique em "Contínuo".');
           setBusyKey(null);
           return;
         }
@@ -2571,6 +2618,9 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                                   setFormEndsOn(addMonthsMinusOneDayIso(val, 1));
                                 } else if (val && formPlanPreset === 'quarterly') {
                                   setFormEndsOn(addMonthsMinusOneDayIso(val, 3));
+                                } else if (val && formPlanPreset === 'continuous' && val.slice(0, 7) < today.slice(0, 7)) {
+                                  setFormPlanPreset('end_of_month');
+                                  setFormEndsOn(endOfMonthIso(val));
                                 }
                               }}
                               className="lb-agenda-input w-full"
@@ -2605,10 +2655,18 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                           </div>
                         </div>
 
-                        <p className="text-[11px] opacity-75">
-                          {formEndsOn
-                            ? `As aulas serão geradas somente de ${formatBrDate(formActiveFrom)} até ${formatBrDate(formEndsOn)}.`
-                            : `Atenção: sem data de término, as aulas começam em ${formatBrDate(formActiveFrom)} e se repetem toda semana nos próximos meses.`}
+                        <p className="text-[11px] opacity-80">
+                          {formEndsOn ? (
+                            <>
+                              Serão geradas{' '}
+                              <strong className="text-emerald-400 tabular-nums">
+                                {countMatchingDatesInRange(formActiveFrom, formEndsOn, formWeekdays)} aula(s)
+                              </strong>{' '}
+                              somente de {formatBrDate(formActiveFrom)} até {formatBrDate(formEndsOn)} (não cria aulas fora desse período).
+                            </>
+                          ) : (
+                            `Atenção: sem data de término, as aulas começam em ${formatBrDate(formActiveFrom)} e se repetem toda semana nos próximos meses.`
+                          )}
                         </p>
                       </div>
                     </div>
@@ -3072,10 +3130,21 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                               seenDayTime.add(dtKey);
                               return false;
                             });
+                            const crossPeriodOverlaps = activeSlots.some(
+                              (other) =>
+                                !g.slots.some((sl) => sl.id === other.id) &&
+                                g.slots.some(
+                                  (sl) =>
+                                    sl.weekday === other.weekday &&
+                                    normalizeStudentKeyName(sl.studentName) === normalizeStudentKeyName(other.studentName) &&
+                                    slotPeriodsOverlap(sl, other) &&
+                                    slotTimesOverlap(sl, other)
+                                )
+                            );
                             return (
                               <div
                                 key={g.groupKey}
-                                className={`lb-agenda-slot-row ${duplicateSlots.length > 0 ? 'is-duplicate' : ''}`}
+                                className={`lb-agenda-slot-row ${duplicateSlots.length > 0 || crossPeriodOverlaps ? 'is-duplicate' : ''}`}
                               >
                                 <div className="lb-agenda-slot-head">
                                   <div className="min-w-0 flex-1">
@@ -3103,6 +3172,14 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                                       <span className="opacity-35" aria-hidden="true">·</span>
                                       <span className="lb-agenda-slot-dup-msg">
                                         {duplicateSlots.length} horário(s) duplicado(s)
+                                      </span>
+                                    </>
+                                  )}
+                                  {crossPeriodOverlaps && (
+                                    <>
+                                      <span className="opacity-35" aria-hidden="true">·</span>
+                                      <span className="lb-agenda-slot-dup-msg">
+                                        Sobreposição com outro plano deste aluno
                                       </span>
                                     </>
                                   )}
