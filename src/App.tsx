@@ -13,6 +13,7 @@ import { UnilateralSetTracker } from "./components/UnilateralSetTracker";
 import { getSetSide, prescriptionSummary } from "./utils/unilateral";
 import { reconcilePrescriptionSets } from "./utils/prescriptionSets";
 import LoadMonitoringChart from './components/LoadMonitoringChart';
+import MatveevPeriodizationChart from './components/MatveevPeriodizationChart';
 import PortalThemeToggle from './components/PortalThemeToggle';
 import AthleteDashboardPanel from './components/AthleteDashboardPanel';
 import { isAssessmentOnly, followUpType } from './utils/followUp';
@@ -6575,6 +6576,15 @@ const DashboardView: FC<{
                 {/* Core Cards Row 1: ACWR Safety Zone and Distribution */}
                 <div className="grid grid-cols-1 gap-6">
                   <LoadMonitoringChart history={movingLoadHistory} />
+                  <MatveevPeriodizationChart
+                    athlete={athlete}
+                    role={role}
+                    onSavePlan={
+                      role === 'coach'
+                        ? (plan) => onUpdateAthlete({ matveevPlan: plan })
+                        : undefined
+                    }
+                  />
                 </div>
 
             {/* Core Cards Row 2: Readiness, Sleep and Sleep Quality */}

@@ -2140,6 +2140,136 @@ body.light-theme .lb-load-chart .lb-load-tooltip { background:#fff!important; co
 .lb-load-chart .recharts-text { fill:var(--load-muted)!important; }
 @media(max-width:420px) { .lb-load-chart .lb-load-unit { display:block; margin-top:3px; } }
 
+/* Matveev periodization & weekly volume chart (light & dark LB tokens) */
+.lb-matveev-chart {
+  --mv-bg: #101a21;
+  --mv-surface: #14222b;
+  --mv-text: #edf6f2;
+  --mv-muted: #9eb3ac;
+  --mv-grid: #273941;
+  --mv-border: #2c3c43;
+  --mv-accent: #50dfa0;
+  --mv-accent-ink: #072217;
+  --mv-line: #f1f5f9;
+  --mv-general-bg: rgba(16, 185, 129, 0.11);
+  --mv-general-bar: #34d399;
+  --mv-general-text: #6ee7b7;
+  --mv-specific-bg: rgba(6, 182, 212, 0.11);
+  --mv-specific-bar: #22d3ee;
+  --mv-specific-text: #67e8f9;
+  --mv-competitive-bg: rgba(245, 158, 11, 0.13);
+  --mv-competitive-bar: #fbbf24;
+  --mv-competitive-text: #fcd34d;
+  --mv-transition-bg: rgba(148, 163, 184, 0.11);
+  --mv-transition-bar: #94a3b8;
+  --mv-transition-text: #cbd5e1;
+  --mv-race: #fbbf24;
+  background: var(--mv-bg);
+  color: var(--mv-text);
+  border-color: var(--mv-border);
+}
+body.light-theme .lb-matveev-chart {
+  --mv-bg: #ffffff;
+  --mv-surface: #f4f7f5;
+  --mv-text: #142b25;
+  --mv-muted: #52685e;
+  --mv-grid: #dce8e1;
+  --mv-border: #dce8e1;
+  --mv-accent: #087b50;
+  --mv-accent-ink: #ffffff;
+  --mv-line: #0f172a;
+  --mv-general-bg: rgba(16, 185, 129, 0.09);
+  --mv-general-bar: #059669;
+  --mv-general-text: #065f46;
+  --mv-specific-bg: rgba(8, 145, 178, 0.09);
+  --mv-specific-bar: #0891b2;
+  --mv-specific-text: #155e75;
+  --mv-competitive-bg: rgba(217, 119, 6, 0.11);
+  --mv-competitive-bar: #d97706;
+  --mv-competitive-text: #92400e;
+  --mv-transition-bg: rgba(100, 116, 139, 0.10);
+  --mv-transition-bar: #64748b;
+  --mv-transition-text: #334155;
+  --mv-race: #d97706;
+}
+.lb-matveev-muted { color: var(--mv-muted); }
+.lb-matveev-divider { border-color: var(--mv-grid); }
+.lb-matveev-seg { background: var(--mv-surface); border: 1px solid var(--mv-grid); }
+.lb-matveev-seg-btn { color: var(--mv-muted); }
+.lb-matveev-seg-btn.is-active { background: var(--mv-bg); color: var(--mv-text); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18); }
+.lb-matveev-action {
+  background: var(--mv-surface);
+  color: var(--mv-text);
+  border: 1px solid var(--mv-grid);
+}
+.lb-matveev-action:hover { border-color: var(--mv-accent); }
+.lb-matveev-action-primary {
+  background: var(--mv-accent);
+  color: var(--mv-accent-ink);
+  border: 1px solid transparent;
+}
+.lb-matveev-action-primary:hover { filter: brightness(1.06); }
+.lb-matveev-select {
+  background: var(--mv-surface);
+  color: var(--mv-text);
+  border: 1px solid var(--mv-grid);
+}
+.lb-matveev-tooltip {
+  background: var(--mv-surface);
+  border: 1px solid var(--mv-grid);
+  color: var(--mv-text);
+}
+.lb-matveev-phase-strip { border-color: var(--mv-grid); }
+.lb-matveev-phase-row:hover { background: var(--mv-surface); }
+.lb-matveev-chart .recharts-text { fill: var(--mv-muted) !important; }
+.lb-matveev-modal-backdrop { background: rgba(6, 12, 18, 0.72); }
+.lb-matveev-modal {
+  --mv-modal-bg: #101a21;
+  --mv-modal-surface: #14222b;
+  --mv-modal-text: #edf6f2;
+  --mv-modal-muted: #9eb3ac;
+  --mv-modal-border: #2c3c43;
+  --mv-modal-accent: #50dfa0;
+  --mv-modal-accent-ink: #072217;
+  background: var(--mv-modal-bg);
+  color: var(--mv-modal-text);
+  border-color: var(--mv-modal-border);
+}
+body.light-theme .lb-matveev-modal {
+  --mv-modal-bg: #ffffff;
+  --mv-modal-surface: #f4f7f5;
+  --mv-modal-text: #142b25;
+  --mv-modal-muted: #52685e;
+  --mv-modal-border: #dce8e1;
+  --mv-modal-accent: #087b50;
+  --mv-modal-accent-ink: #ffffff;
+}
+.lb-matveev-modal-field {
+  background: var(--mv-modal-surface);
+  color: var(--mv-modal-text);
+  border: 1px solid var(--mv-modal-border);
+}
+.lb-matveev-modal-field:focus {
+  outline: none;
+  border-color: var(--mv-modal-accent);
+}
+.lb-matveev-modal-primary {
+  background: var(--mv-modal-accent);
+  color: var(--mv-modal-accent-ink);
+}
+.lb-matveev-modal-secondary {
+  background: var(--mv-modal-surface);
+  color: var(--mv-modal-text);
+  border: 1px solid var(--mv-modal-border);
+}
+.lb-matveev-modal label[aria-label="Selecionar data no calendário"] {
+  color: var(--mv-modal-muted);
+}
+.lb-matveev-modal label[aria-label="Selecionar data no calendário"]:hover {
+  color: var(--mv-modal-text);
+}
+
+
 /* Screen-only dashboard contrast. Printed/white reports keep their own palette. */
 @media screen {
   body:not(.light-theme) .lb-athlete-dashboard {

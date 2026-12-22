@@ -35,6 +35,7 @@ const parseBackupAthleteFields = (a: any) => {
   let posturalBackup = [];
   let matches = [];
   let performanceTargets = undefined;
+  let matveevPlan = undefined;
   let photoUrl = a.photo_url || a.photoUrl || undefined;
 
   if (a.injury_history && typeof a.injury_history === 'string' && a.injury_history.trim().startsWith('{')) {
@@ -80,6 +81,9 @@ const parseBackupAthleteFields = (a: any) => {
         if (parsed.performanceTargets && typeof parsed.performanceTargets === 'object') {
           performanceTargets = parsed.performanceTargets;
         }
+        if (parsed.matveevPlan && typeof parsed.matveevPlan === 'object' && Array.isArray(parsed.matveevPlan.phases)) {
+          matveevPlan = parsed.matveevPlan;
+        }
         if (parsed.photoUrl) {
           photoUrl = parsed.photoUrl;
         }
@@ -96,7 +100,7 @@ const parseBackupAthleteFields = (a: any) => {
     courtDays = [2, 4];
   }
 
-  return { injuryHistory, injuries, medicalExams, trainingDays, academyDays, courtDays, periodizationStart, periodizationEnd, dropJumpBackup, imtpBackup, posturalBackup, matches, performanceTargets, photoUrl };
+  return { injuryHistory, injuries, medicalExams, trainingDays, academyDays, courtDays, periodizationStart, periodizationEnd, dropJumpBackup, imtpBackup, posturalBackup, matches, performanceTargets, matveevPlan, photoUrl };
 };
 
 const serializeBackupAthleteFields = (athlete: any) => {
@@ -117,7 +121,8 @@ const serializeBackupAthleteFields = (athlete: any) => {
     imtpBackup: imtp,
     posturalBackup: postural,
     matches: athlete.matches || [],
-    ...(athlete.performanceTargets ? { performanceTargets: athlete.performanceTargets } : {})
+    ...(athlete.performanceTargets ? { performanceTargets: athlete.performanceTargets } : {}),
+    ...(athlete.matveevPlan && Array.isArray(athlete.matveevPlan.phases) ? { matveevPlan: athlete.matveevPlan } : {})
     // Intentionally omit duplicating base64 photoUrl here to save database storage and bandwidth
   });
 };
@@ -413,6 +418,7 @@ export const supabaseService = {
           medicalExams: parsedFields.medicalExams || [],
           matches: parsedFields.matches || [],
           ...(parsedFields.performanceTargets ? { performanceTargets: parsedFields.performanceTargets } : {}),
+          ...(parsedFields.matveevPlan ? { matveevPlan: parsedFields.matveevPlan } : {}),
           wellness: (a.wellness || []).map((w: any) => {
             const exactSleep = w.calculated_sleep_hours !== undefined && w.calculated_sleep_hours !== null 
               ? Number(w.calculated_sleep_hours) 

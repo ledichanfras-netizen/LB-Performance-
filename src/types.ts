@@ -128,6 +128,21 @@ export interface PerformanceTargets {
   targetFatPct?: number;
 }
 
+export type MatveevPhaseKey = 'general' | 'specific' | 'competitive' | 'transition';
+
+export interface MatveevPhaseConfig {
+  key: MatveevPhaseKey;
+  label: string;
+  startDate: string; // YYYY-MM-DD
+  endDate: string;   // YYYY-MM-DD
+  focus: string;
+}
+
+export interface MatveevPlan {
+  phases: MatveevPhaseConfig[];
+  updatedAt?: string;
+}
+
 export interface Athlete {
   followUpType?: import('./utils/followUp').FollowUpType;
   reassessmentPlan?: import('./utils/reassessment').ReassessmentPlan | null;
@@ -146,6 +161,7 @@ export interface Athlete {
   matches?: MatchEvent[];
   periodizationStart?: string; 
   periodizationEnd?: string;
+  matveevPlan?: MatveevPlan;
   trainingDays?: number[]; // [0, 1, 2, 3, 4, 5, 6] for Sun-Sat
   academyDays?: number[]; // [0, 1, 2, 3, 4, 5, 6] for Sun-Sat (academia)
   courtDays?: number[]; // [0, 1, 2, 3, 4, 5, 6] for Sun-Sat (campo/quadra)
