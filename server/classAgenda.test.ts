@@ -1111,6 +1111,100 @@ test('bounded November plan does not spill into December, pause preserves end da
   }
 });
 
+test('temporary student pause hides all slots regardless of athleteId/name mismatch, clears unrecorded scheduled one-offs, suppresses paused duplicate twins, and resumes after pausedUntil', async () => {
+  const fx = await createAgendaFixture();
+  try {
+    await fx.db.query(
+      `INSERT INTO public.athletes(id, name, modality) VALUES ('ath-pietro', 'Pietro zaniratto', 'Personal')`
+    );
+    await fx.db.query(
+      `INSERT INTO lb_accounts.athlete_scopes(athlete_id, organization_id) VALUES ('ath-pietro', $1)`,
+      [fx.orgA]
+    );
+
+    // Slot 1 linked with athleteId (Thu 17:00)
+    const s1 = await fx.reqJson('/slots', 'POST', {
+      athleteId: 'ath-pietro',
+      studentName: 'Pietro zaniratto',
+      weekdays: [4],
+      startTime: '17:00',
+      durationMinutes: 60,
+      priceCents: 9000,
+      activeFrom: '2026-12-01',
+    });
+    assert.equal(s1.status, 201);
+
+    // Slot 2 without athleteId and with extra space/casing (Tue 17:00) inserted directly to simulate legacy mixed record
+    await fx.db.query(
+      `INSERT INTO lb_agenda.slots(id, organization_id, athlete_id, student_name, weekday, start_time, duration_minutes, price_cents, color, note, active_from, archived_on, created_by)
+       VALUES('cccccccc-cccc-4ccc-8ccc-cccccccccccc', $1, NULL, 'Pietro  Zaniratto', 2, '17:00', 60, 9000, 'emerald', '', '2026-12-01'::date, NULL, 'coach-a')`,
+      [fx.orgA]
+    );
+
+    // One-off/rescheduled scheduled class inside vacation window (2026-12-30)
+    const extra = await fx.reqJson('/sessions', 'POST', {
+      athleteId: 'ath-pietro',
+      studentName: 'Pietro zaniratto',
+      sessionDate: '2026-12-30',
+      startTime: '10:00',
+      durationMinutes: 60,
+      priceCents: 9000,
+    });
+    assert.equal(extra.status, 201);
+
+    // Completed class before pause (2026-12-24) must stay visible
+    const beforeDone = await fx.reqJson('/mark', 'POST', {
+      slotId: s1.json.slots[0].id,
+      sessionDate: '2026-12-24',
+      status: 'completed',
+    });
+    assert.equal(beforeDone.status, 200);
+
+    // Pause student from 2026-12-26 to 2027-01-15
+    const pause = await fx.reqJson('/unlink', 'POST', {
+      mode: 'temporary',
+      scopeType: 'student',
+      athleteId: 'ath-pietro',
+      studentName: 'Pietro zaniratto',
+      pausedFrom: '2026-12-26',
+      pausedUntil: '2027-01-15',
+      reason: 'Viagem / Férias',
+    });
+    assert.equal(pause.status, 200);
+    assert.equal(pause.json.updatedCount, 2);
+    assert.equal(pause.json.removedScheduledCount, 1);
+
+    // Also simulate a legacy unpaused duplicate twin on Thu 17:00
+    await fx.db.query(
+      `INSERT INTO lb_agenda.slots(id, organization_id, athlete_id, student_name, weekday, start_time, duration_minutes, price_cents, color, note, active_from, archived_on, created_by)
+       VALUES('dddddddd-dddd-4ddd-8ddd-dddddddddddd', $1, NULL, 'Pietro  Zaniratto', 4, '17:00', 60, 9000, 'emerald', '', '2026-12-01'::date, NULL, 'coach-a')`,
+      [fx.orgA]
+    );
+
+    const duringPause = await fx.reqJson('/range?start=2026-12-20&end=2027-01-24');
+    assert.equal(duringPause.status, 200);
+
+    const pietroDuring = duringPause.json.events.filter(
+      (e: any) => e.sessionDate >= '2026-12-26' && e.sessionDate <= '2027-01-15'
+    );
+    assert.equal(pietroDuring.length, 0);
+
+    const completedBefore = duringPause.json.events.filter(
+      (e: any) => e.sessionDate === '2026-12-24' && e.status === 'completed'
+    );
+    assert.equal(completedBefore.length, 1);
+
+    // After pausedUntil (2027-01-19 Tue and 2027-01-21 Thu), classes return automatically
+    const afterPause = duringPause.json.events.filter(
+      (e: any) => e.sessionDate >= '2027-01-16'
+    );
+    assert.ok(afterPause.some((e: any) => e.sessionDate === '2027-01-19'));
+    assert.ok(afterPause.some((e: any) => e.sessionDate === '2027-01-21'));
+  } finally {
+    await fx.close();
+  }
+});
+
 
 
 

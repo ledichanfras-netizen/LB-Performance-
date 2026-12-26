@@ -1110,13 +1110,12 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
     startTime?: string;
     existingSlot?: AgendaSlot;
   }) => {
-    const matchingActive = allSlots.filter(
-      (s) =>
-        (!s.archivedOn || s.archivedOn > today) &&
-        (opts.athleteId
-          ? s.athleteId === opts.athleteId
-          : !s.athleteId && s.studentName.toLocaleLowerCase('pt-BR') === opts.studentName.toLocaleLowerCase('pt-BR'))
-    );
+    const targetNormName = normalizeStudentKeyName(opts.studentName);
+    const matchingActive = allSlots.filter((s) => {
+      if (s.archivedOn && s.archivedOn <= today) return false;
+      if (opts.athleteId && s.athleteId && opts.athleteId === s.athleteId) return true;
+      return Boolean(targetNormName && normalizeStudentKeyName(s.studentName) === targetNormName);
+    });
     setUnlinkTarget({
       slotId: opts.slotId,
       athleteId: opts.athleteId,
@@ -1143,7 +1142,7 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
 
     setBusyKey('unlink-submit');
     try {
-      await apiFetch('unlink', {
+      const res = await apiFetch('unlink', {
         method: 'POST',
         body: JSON.stringify({
           mode: unlinkMode,
@@ -1158,8 +1157,9 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
         }),
       });
       if (unlinkMode === 'temporary') {
+        const count = Number(res?.updatedCount || 0);
         toast.success(
-          `Pausa registrada para ${unlinkTarget.studentName} (${formatBrDate(unlinkPausedFrom)} a ${formatBrDate(unlinkPausedUntil)}).`
+          `Pausa registrada para ${unlinkTarget.studentName} (${formatBrDate(unlinkPausedFrom)} a ${formatBrDate(unlinkPausedUntil)})${count > 0 ? ` · ${count} horário(s)` : ''}.`
         );
       } else {
         toast.success(`${unlinkTarget.studentName} desvinculado por tempo indeterminado. Histórico preservado.`);
@@ -3254,7 +3254,12 @@ export const ClassAgendaView: React.FC<ClassAgendaViewProps> = ({
                             Encerrados / Pausados / Desvinculados ({pausedOrUnlinked.length})
                           </h4>
                           {pausedOrUnlinked.map((s) => {
-                            const isTempPaused = Boolean(!s.archivedOn && s.pausedFrom && s.pausedUntil);
+                            const isTempPaused = Boolean(
+                              s.pausedFrom &&
+                                s.pausedUntil &&
+                                s.pausedUntil >= today &&
+                                (!s.archivedOn || s.archivedOn > today)
+                            );
                             const endedDate = s.endsOn || (s.archivedOn ? addDaysIso(s.archivedOn, -1) : null);
                             return (
                               <div key={s.id} className="lb-agenda-slot-row is-muted">

@@ -212,10 +212,17 @@ function resolveScope(req: any) {
   return { organizationId: String(organizationId), userId: String(userId), supervision };
 }
 
+function isoFromDbDate(val: unknown): string {
+  if (!val) return '';
+  if (typeof val === 'string') return val.slice(0, 10);
+  if (val instanceof Date) {
+    return `${val.getFullYear()}-${String(val.getMonth() + 1).padStart(2, '0')}-${String(val.getDate()).padStart(2, '0')}`;
+  }
+  return new Date(String(val)).toISOString().slice(0, 10);
+}
+
 function normalizeSlotRow(r: any) {
-  const archivedOn = r.archived_on
-    ? (typeof r.archived_on === 'string' ? r.archived_on.slice(0, 10) : new Date(r.archived_on).toISOString().slice(0, 10))
-    : null;
+  const archivedOn = r.archived_on ? isoFromDbDate(r.archived_on) : null;
   return {
     id: r.id,
     athleteId: r.athlete_id || null,
@@ -226,27 +233,24 @@ function normalizeSlotRow(r: any) {
     priceCents: Number(r.price_cents || 0),
     color: r.color || 'emerald',
     note: r.note || '',
-    activeFrom: typeof r.active_from === 'string' ? r.active_from.slice(0, 10) : new Date(r.active_from).toISOString().slice(0, 10),
+    activeFrom: isoFromDbDate(r.active_from),
     archivedOn,
     endsOn: archivedOn ? addDaysIso(archivedOn, -1) : null,
-    pausedFrom: r.paused_from
-      ? (typeof r.paused_from === 'string' ? r.paused_from.slice(0, 10) : new Date(r.paused_from).toISOString().slice(0, 10))
-      : null,
-    pausedUntil: r.paused_until
-      ? (typeof r.paused_until === 'string' ? r.paused_until.slice(0, 10) : new Date(r.paused_until).toISOString().slice(0, 10))
-      : null,
+    pausedFrom: r.paused_from ? isoFromDbDate(r.paused_from) : null,
+    pausedUntil: r.paused_until ? isoFromDbDate(r.paused_until) : null,
     pauseReason: r.pause_reason || '',
   };
 }
 
 function normalizeSessionRow(r: any) {
+  const sessionDate = isoFromDbDate(r.session_date);
   return {
     id: r.id,
-    virtualKey: r.slot_id ? `${r.slot_id}:${typeof r.session_date === 'string' ? r.session_date.slice(0, 10) : new Date(r.session_date).toISOString().slice(0, 10)}` : r.id,
+    virtualKey: r.slot_id ? `${r.slot_id}:${sessionDate}` : r.id,
     slotId: r.slot_id || null,
     athleteId: r.athlete_id || null,
     studentName: r.student_name,
-    sessionDate: typeof r.session_date === 'string' ? r.session_date.slice(0, 10) : new Date(r.session_date).toISOString().slice(0, 10),
+    sessionDate,
     startTime: r.start_time,
     durationMinutes: Number(r.duration_minutes || 60),
     priceCents: Number(r.price_cents || 0),
@@ -319,6 +323,28 @@ function materializeRange(
       }
 
       if (slot.pausedFrom && slot.pausedUntil && cursor >= slot.pausedFrom && cursor <= slot.pausedUntil) {
+        if (hasRecordedOutcome && existing) {
+          events.push(existing);
+          emittedKeys.add(key);
+        }
+        continue;
+      }
+
+      // Also suppress unrecorded scheduled occurrence if a duplicate slot for the exact same student, weekday, and overlapping time is paused on this date
+      const coveredByPausedTwin = slots.some(
+        (other) =>
+          other.id !== slot.id &&
+          other.weekday === wd &&
+          cursor >= other.activeFrom &&
+          (!other.archivedOn || cursor < other.archivedOn) &&
+          other.pausedFrom &&
+          other.pausedUntil &&
+          cursor >= other.pausedFrom &&
+          cursor <= other.pausedUntil &&
+          sameStudentIdentity(other.athleteId, other.studentName, slot.athleteId, slot.studentName) &&
+          timesOverlap(other.startTime, other.durationMinutes, slot.startTime, slot.durationMinutes)
+      );
+      if (coveredByPausedTwin) {
         if (hasRecordedOutcome && existing) {
           events.push(existing);
           emittedKeys.add(key);
@@ -1096,25 +1122,31 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
     try {
       await client.query('BEGIN');
 
-      const targetSql =
-        scopeType === 'slot'
-          ? `SELECT id FROM lb_agenda.slots WHERE id = $1 AND organization_id = $2 FOR UPDATE`
-          : cleanAthleteId
-            ? `SELECT id FROM lb_agenda.slots WHERE organization_id = $1 AND athlete_id = $2 FOR UPDATE`
-            : `SELECT id FROM lb_agenda.slots WHERE organization_id = $1 AND athlete_id IS NULL AND lower(student_name) = lower($2) FOR UPDATE`;
-      const targetParams =
-        scopeType === 'slot'
-          ? [slotId, scope.organizationId]
-          : [scope.organizationId, cleanAthleteId || cleanName];
+      let targetRows: any[] = [];
+      if (scopeType === 'slot') {
+        const resSingle = await client.query(
+          `SELECT id, athlete_id, student_name FROM lb_agenda.slots WHERE id = $1 AND organization_id = $2 FOR UPDATE`,
+          [slotId, scope.organizationId]
+        );
+        targetRows = resSingle.rows;
+      } else {
+        const resAll = await client.query(
+          `SELECT id, athlete_id, student_name FROM lb_agenda.slots WHERE organization_id = $1 FOR UPDATE`,
+          [scope.organizationId]
+        );
+        targetRows = resAll.rows.filter((r: any) =>
+          sameStudentIdentity(r.athlete_id, r.student_name, cleanAthleteId, cleanName)
+        );
+      }
 
-      const targetsRes = await client.query(targetSql, targetParams);
-      const slotIds: string[] = targetsRes.rows.map((r: any) => r.id);
+      const slotIds: string[] = targetRows.map((r: any) => r.id);
       if (!slotIds.length) {
         await client.query('ROLLBACK');
         return res.status(404).json({ error: 'Nenhum horário fixo encontrado para atualizar.' });
       }
 
       let updatedRes: any;
+      let removedScheduledCount = 0;
       if (mode === 'temporary') {
         updatedRes = await client.query(
           `UPDATE lb_agenda.slots
@@ -1123,13 +1155,38 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
            RETURNING *`,
           [scope.organizationId, slotIds, pausedFrom, pausedUntil, cleanReason || 'Pausa temporária']
         );
-        await client.query(
+        const delSlotSessions = await client.query(
           `DELETE FROM lb_agenda.sessions
            WHERE organization_id = $1 AND slot_id = ANY($2::uuid[])
              AND session_date BETWEEN $3::date AND $4::date
              AND status = 'scheduled' AND closing_id IS NULL`,
           [scope.organizationId, slotIds, pausedFrom, pausedUntil]
         );
+        removedScheduledCount += delSlotSessions.rowCount || 0;
+
+        if (scopeType === 'student') {
+          const orphanRes = await client.query(
+            `SELECT id, athlete_id, student_name FROM lb_agenda.sessions
+             WHERE organization_id = $1 AND slot_id IS NULL
+               AND session_date BETWEEN $2::date AND $3::date
+               AND status = 'scheduled' AND closing_id IS NULL
+             FOR UPDATE`,
+            [scope.organizationId, pausedFrom, pausedUntil]
+          );
+          const orphanIds = orphanRes.rows
+            .filter((r: any) =>
+              targetRows.some((t: any) => sameStudentIdentity(r.athlete_id, r.student_name, t.athlete_id, t.student_name)) ||
+              sameStudentIdentity(r.athlete_id, r.student_name, cleanAthleteId, cleanName)
+            )
+            .map((r: any) => r.id);
+          if (orphanIds.length) {
+            const delOrphans = await client.query(
+              `DELETE FROM lb_agenda.sessions WHERE organization_id = $1 AND id = ANY($2::uuid[])`,
+              [scope.organizationId, orphanIds]
+            );
+            removedScheduledCount += delOrphans.rowCount || 0;
+          }
+        }
       } else if (mode === 'indefinite') {
         updatedRes = await client.query(
           `UPDATE lb_agenda.slots
@@ -1138,13 +1195,38 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
            RETURNING *`,
           [scope.organizationId, slotIds, archiveDate, cleanReason || 'Desvinculado por tempo indeterminado']
         );
-        await client.query(
+        const delSlotSessions = await client.query(
           `DELETE FROM lb_agenda.sessions
            WHERE organization_id = $1 AND slot_id = ANY($2::uuid[])
              AND session_date >= $3::date
              AND status = 'scheduled' AND closing_id IS NULL`,
           [scope.organizationId, slotIds, archiveDate]
         );
+        removedScheduledCount += delSlotSessions.rowCount || 0;
+
+        if (scopeType === 'student') {
+          const orphanRes = await client.query(
+            `SELECT id, athlete_id, student_name FROM lb_agenda.sessions
+             WHERE organization_id = $1 AND slot_id IS NULL
+               AND session_date >= $2::date
+               AND status = 'scheduled' AND closing_id IS NULL
+             FOR UPDATE`,
+            [scope.organizationId, archiveDate]
+          );
+          const orphanIds = orphanRes.rows
+            .filter((r: any) =>
+              targetRows.some((t: any) => sameStudentIdentity(r.athlete_id, r.student_name, t.athlete_id, t.student_name)) ||
+              sameStudentIdentity(r.athlete_id, r.student_name, cleanAthleteId, cleanName)
+            )
+            .map((r: any) => r.id);
+          if (orphanIds.length) {
+            const delOrphans = await client.query(
+              `DELETE FROM lb_agenda.sessions WHERE organization_id = $1 AND id = ANY($2::uuid[])`,
+              [scope.organizationId, orphanIds]
+            );
+            removedScheduledCount += delOrphans.rowCount || 0;
+          }
+        }
       } else {
         updatedRes = await client.query(
           `UPDATE lb_agenda.slots
@@ -1158,6 +1240,7 @@ export function classAgendaRouter(pool: Pool, authenticate: RequestHandler) {
       await client.query('COMMIT');
       res.json({
         updatedCount: updatedRes.rows.length,
+        removedScheduledCount,
         slots: updatedRes.rows.map(normalizeSlotRow),
       });
     } catch (err: any) {
